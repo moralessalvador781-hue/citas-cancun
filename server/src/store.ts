@@ -6,6 +6,7 @@
 // Las rutas usan solo este contrato, así que el comportamiento es el
 // mismo con o sin base de datos.
 import pg from "pg";
+import { MIGRATION_SQL } from "./migration-sql.js";
 
 export type Account = {
   id: number;
@@ -409,8 +410,8 @@ class PgStore implements Store {
     this.pool = new pg.Pool({ connectionString, ssl: { rejectUnauthorized: false } });
   }
   async init(): Promise<void> {
-    await this.pool.query("SELECT 1");
-    console.log("[store] Postgres (Neon) conectado.");
+    await this.pool.query(MIGRATION_SQL);
+    console.log("[store] Postgres (Neon) conectado, tablas listas.");
   }
   private async one(sql: string, params: unknown[] = []): Promise<Row | null> {
     const res = await this.pool.query(sql, params as never[]);
