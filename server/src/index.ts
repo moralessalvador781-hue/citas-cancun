@@ -86,6 +86,9 @@ async function effectiveSettings() {
   return {
     ...s,
     clabe: s.clabe || process.env.PAYMENT_CLABE || null,
+    // Pago con tarjeta como las demás apps: enlace Stripe de $79 ya creado;
+    // el panel del fundador puede cambiarlo.
+    stripeLinkPremium: s.stripeLinkPremium || "https://buy.stripe.com/dRm9AS3Hj2pZbnJd1y5Ne0b",
     // La venta queda encendida desde el primer día si nunca se configuró
     // (la CLABE sale del entorno); el enlace Stripe se pega en el panel.
     saleMode: s.saleMode || neverConfigured,
