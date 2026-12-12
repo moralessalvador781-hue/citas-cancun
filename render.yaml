@@ -1,0 +1,63 @@
+# Citas Cancún — servicio web gratis en Render.
+# Despliegue por Blueprint: conectar el repositorio en el dashboard de
+# Render (New → Blueprint) y Render crea el servicio con esta receta.
+# Plan Free, SIN tarjeta: el servicio duerme a los 15 min sin tráfico
+# y despierta en ~1 min; un pinger externo gratuito (UptimeRobot cada
+# 5 min) pega a /health para mantenerlo despierto y a /api/cron/sweep
+# para correr la revisión de pagos.
+# Render inyecta PORT: el servidor escucha en process.env.PORT.
+# Los secretos (sync: false) se ponen en el dashboard de Render
+# (Environment), NUNCA aquí ni en el repo.
+services:
+  - type: web
+    name: citas-cancun
+    runtime: node
+    plan: free
+    region: oregon
+    # Instala también las devDependencies (vite, typescript): con
+    # NODE_ENV=production npm las poda y la construcción falla.
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # URL pública de la app ya desplegada, sin diagonal final.
+      - key: PUBLIC_BASE_URL
+        value: https://citas-cancun.onrender.com
+      # --- Secretos (poner en el dashboard; aquí solo el nombre) ---
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      # Stripe (misma cuenta que Ejercicio y Nutrición).
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      # CLABE Spin del creador (para mostrarla y para conciliar SPEI).
+      - key: PAYMENT_CLABE
+        sync: false
+      # Revisión directa de Gmail (avisos SPEI con concepto «citas»
+      # en ~1 min): app OAuth 2.0 de Google Cloud con Gmail de solo
+      # lectura (gratis, sin tarjeta).
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      # Correo (códigos de acceso) por Brevo.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # Secretos internos (generar valores aleatorios en el dashboard).
+      - key: INTERNAL_ACTION_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
