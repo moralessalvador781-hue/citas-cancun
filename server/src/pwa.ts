@@ -21,13 +21,40 @@ export const MANIFEST = {
 };
 
 export const SERVICE_WORKER = `
-const CACHE = "citas-cancun-v1";
+const CACHE = "citas-cancun-v2";
 self.addEventListener("install", (e) => { self.skipWaiting(); });
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
+  );
+});
+// Aviso push: mensaje nuevo de un match, con la app cerrada.
+self.addEventListener("push", (e) => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch (err) { data = {}; }
+  const title = data.title || "💬 Nuevo mensaje en Citas Cancún";
+  e.waitUntil(
+    self.registration.showNotification(title, {
+      body: data.body || "Tienes un mensaje nuevo.",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: "citas-mensaje",
+      data: { url: data.url || "/" },
+    })
+  );
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || "/";
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ("focus" in client) return client.focus();
+      }
+      return self.clients.openWindow(url);
+    })
   );
 });
 self.addEventListener("fetch", (e) => {

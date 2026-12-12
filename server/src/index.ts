@@ -18,6 +18,7 @@ import { hashSecret, hashToken, newAccessCode, newFolio, newSessionToken, verify
 import { mailConfigured, sendLoginCodeEmail, sendPremiumEmail } from "./mail.js";
 import { pollSpeiNotices } from "./gmail.js";
 import { MANIFEST, SERVICE_WORKER, ICON_192_PNG_BASE64, ICON_512_PNG_BASE64 } from "./pwa.js";
+import { generateVapidKeys, sendPush, type VapidKeys } from "./push.js";
 
 export const WHATSAPP = "9981838125";
 export const DEFAULT_PREMIUM_PRICE = 79; // MXN/mes (orden de Salvador 2026-12-12)
@@ -26,7 +27,7 @@ const SESSION_DAYS = 90;
 const FOUNDER_SESSION_DAYS = 3650; // al fundador no se le piden claves cada vez
 const LOGIN_CODE_MINUTES = 30;
 const LOGIN_CODE_MAX_ATTEMPTS = 5;
-const FREE_DAILY_LIKES = 30;
+const FREE_DAILY_SWIPES = 15; // gratis: 15 swipes al día (orden de Salvador 2026-12-12)
 const FREE_DAILY_SUPERLIKES = 1;
 const PREMIUM_DAILY_SUPERLIKES = 5;
 const MAX_PHOTO_CHARS = 2_000_000; // data URI ~1.5 MB
@@ -86,8 +87,61 @@ const wrap = (fn: Handler): express.RequestHandler => (req, res, next) => {
   fn(req, res).catch(next);
 };
 
-function bad(res: express.Response, status: number, message: string): void {
-  res.status(status).json({ ok: false, error: message });
+function bad(res: express.Response, status: number, message: string, extra?: Record<string, unknown>): void {
+  res.status(status).json({ ok: false, error: message, ...(extra ?? {}) });
+}
+
+// Día en hora de Cancún: el conteo de swipes se reinicia a medianoche local.
+const cancunDay = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Cancun", year: "numeric", month: "2-digit", day: "2-digit",
+});
+const dayKey = (d: Date) => cancunDay.format(d);
+
+/** Swipes de hoy y cuántos quedan (Premium/fundador: sin límite). */
+async function swipeAllowance(account: Account) {
+  if (isPremium(account)) return { premium: true, usedToday: 0, swipesLeft: null as number | null, dailyLimit: FREE_DAILY_SWIPES };
+  const today = dayKey(new Date());
+  const mine = await store.listSwipesFrom(account.id);
+  const usedToday = mine.filter((x) => dayKey(new Date(x.createdAt)) === today).length;
+  return {
+    premium: false, usedToday,
+    swipesLeft: Math.max(0, FREE_DAILY_SWIPES - usedToday) as number | null,
+    dailyLimit: FREE_DAILY_SWIPES,
+  };
+}
+
+/** Llaves VAPID: se generan solas la primera vez y quedan en la base. */
+let vapidCache: VapidKeys | null = null;
+async function vapidKeys(): Promise<VapidKeys> {
+  if (vapidCache) return vapidCache;
+  const settings = await store.getSettings();
+  if (settings.vapidPublicKey && settings.vapidPrivateKey) {
+    vapidCache = { publicKey: settings.vapidPublicKey, privateKey: settings.vapidPrivateKey };
+    return vapidCache;
+  }
+  const keys = generateVapidKeys();
+  await store.saveSettings({ vapidPublicKey: keys.publicKey, vapidPrivateKey: keys.privateKey });
+  vapidCache = keys;
+  return keys;
+}
+
+/** Aviso push al otro del match cuando llega un mensaje (app cerrada). */
+async function pushNewMessage(toAccountId: number, fromName: string, body: string, matchId: number): Promise<void> {
+  try {
+    const subs = await store.listPushSubscriptions(toAccountId);
+    if (subs.length === 0) return;
+    const keys = await vapidKeys();
+    await Promise.all(subs.map(async (sub) => {
+      const status = await sendPush(keys, sub, {
+        title: `💬 Nuevo mensaje de ${fromName}`,
+        body: body.slice(0, 120),
+        url: "/",
+      });
+      if (status === 404 || status === 410) await store.deletePushSubscription(sub.endpoint);
+    }));
+  } catch {
+    // El push nunca debe tumbar el chat: el aviso dentro de la app sigue.
+  }
 }
 
 function isValidEmail(email: unknown): email is string {
@@ -211,6 +265,15 @@ async function requireAccount(req: express.Request, res: express.Response): Prom
     bad(res, 401, "Tu sesión venció. Entra de nuevo con tu correo.");
     return null;
   }
+  // La sesión se renueva sola al usar la app: no se cierra mientras
+  // la persona siga entrando (90 días; fundador ~10 años).
+  const daysLeft = account.sessionExpiresAt
+    ? (new Date(account.sessionExpiresAt).getTime() - Date.now()) / 86400000
+    : 0;
+  if (daysLeft < 45) {
+    const days = account.freeForever ? FOUNDER_SESSION_DAYS : SESSION_DAYS;
+    await store.touchSession(hashToken(token), daysFromNow(days)).catch(() => undefined);
+  }
   if (account.banned) {
     bad(res, 403, "Tu cuenta fue suspendida por reportes de la comunidad.");
     return null;
@@ -314,7 +377,8 @@ app.post(
     if (account.banned) return bad(res, 403, "Tu cuenta fue suspendida por reportes de la comunidad.");
     const token = newSessionToken();
     const days = account.freeForever ? FOUNDER_SESSION_DAYS : SESSION_DAYS;
-    await store.setSession(account.id, hashToken(token), daysFromNow(days));
+    // Sesión por aparato: entrar aquí no cierra la sesión de otro teléfono.
+    await store.createSession(account.id, hashToken(token), daysFromNow(days));
     const profile = await store.getProfile(account.id);
     res.json({ ok: true, token, account: accountView(account), profile: myProfileView(profile) });
   }),
@@ -325,7 +389,9 @@ app.post(
   wrap(async (req, res) => {
     const account = await requireAccount(req, res);
     if (!account) return;
-    await store.setSession(account.id, null, null);
+    const header = String(req.headers.authorization ?? "");
+    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    if (token) await store.deleteSession(hashToken(token)); // solo este aparato
     res.json({ ok: true });
   }),
 );
@@ -336,7 +402,10 @@ app.get(
     const account = await requireAccount(req, res);
     if (!account) return;
     const profile = await store.getProfile(account.id);
-    res.json({ ok: true, account: accountView(account), profile: myProfileView(profile) });
+    res.json({
+      ok: true, account: accountView(account), profile: myProfileView(profile),
+      ...(await swipeAllowance(account)),
+    });
   }),
 );
 
@@ -445,7 +514,10 @@ app.get(
       if (intention && p.intention !== intention) return false;
       return true;
     });
-    res.json({ ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me)) });
+    res.json({
+      ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me)),
+      ...(await swipeAllowance(account)),
+    });
   }),
 );
 
@@ -479,18 +551,25 @@ app.post(
     const blocked = new Set([...(await store.listBlocksFrom(account.id)), ...(await store.listBlocksTo(account.id))]);
     if (blocked.has(targetId)) return bad(res, 403, "No puedes interactuar con ese perfil.");
 
-    // Límites diarios (Premium: likes sin límite y más superlikes).
-    if (kind === "like" || kind === "superlike") {
-      const today = new Date().toDateString();
-      const mine = await store.listSwipesFrom(account.id);
-      const likesToday = mine.filter((s) => s.kind !== "pass" && new Date(s.createdAt).toDateString() === today).length;
-      const supersToday = mine.filter((s) => s.kind === "superlike" && new Date(s.createdAt).toDateString() === today).length;
-      const premium = isPremium(account);
-      if (!premium && likesToday >= FREE_DAILY_LIKES) {
-        return bad(res, 429, `Llegaste a tus ${FREE_DAILY_LIKES} likes de hoy. Con Premium son sin límite.`);
-      }
+    // Límite diario: gratis 15 swipes al día (likes, pases y superlike
+    // cuentan); Premium desliza sin límite. Superlike gratis: 1 al día.
+    const premium = isPremium(account);
+    const today = dayKey(new Date());
+    const mine = await store.listSwipesFrom(account.id);
+    const usedToday = mine.filter((x) => dayKey(new Date(x.createdAt)) === today).length;
+    if (!premium && usedToday >= FREE_DAILY_SWIPES) {
+      return bad(
+        res, 429,
+        `Ya usaste tus ${FREE_DAILY_SWIPES} de hoy. Hazte Premium para seguir deslizando sin límite.`,
+        { code: "swipe_limit", swipesLeft: 0, dailyLimit: FREE_DAILY_SWIPES },
+      );
+    }
+    if (kind === "superlike") {
+      const supersToday = mine.filter(
+        (x) => x.kind === "superlike" && dayKey(new Date(x.createdAt)) === today,
+      ).length;
       const superLimit = premium ? PREMIUM_DAILY_SUPERLIKES : FREE_DAILY_SUPERLIKES;
-      if (kind === "superlike" && supersToday >= superLimit) {
+      if (supersToday >= superLimit) {
         return bad(res, 429, `Ya usaste tus superlikes de hoy (${superLimit}).`);
       }
     }
@@ -504,7 +583,7 @@ app.post(
         match = { id: created.id, profile: publicProfile(targetProfile, me) };
       }
     }
-    res.json({ ok: true, match });
+    res.json({ ok: true, match, ...(await swipeAllowance(account)) });
   }),
 );
 
@@ -623,6 +702,50 @@ app.post(
     if (!body) return bad(res, 400, "Escribe un mensaje.");
     const saved = await store.addMessage(match.id, account.id, body);
     res.status(201).json({ ok: true, message: { id: saved.id, body: saved.body, fromMe: true, createdAt: saved.createdAt } });
+    // Aviso al otro: push con la app cerrada (sin correo por mensaje).
+    const otherId = match.accountA === account.id ? match.accountB : match.accountA;
+    const myProfile = await store.getProfile(account.id);
+    void pushNewMessage(otherId, myProfile?.name ?? "tu match", body, match.id);
+  }),
+);
+
+// --- Avisos push web (mensaje nuevo con la app cerrada) ---
+app.get(
+  "/api/push/vapid-public-key",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    const keys = await vapidKeys();
+    res.json({ ok: true, publicKey: keys.publicKey });
+  }),
+);
+
+app.post(
+  "/api/push/subscribe",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    const b = (req.body ?? {}) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+    const endpoint = typeof b.endpoint === "string" ? b.endpoint : "";
+    const p256dh = typeof b.keys?.p256dh === "string" ? b.keys.p256dh : "";
+    const auth = typeof b.keys?.auth === "string" ? b.keys.auth : "";
+    if (!endpoint.startsWith("https://") || endpoint.length > 2000 || !p256dh || !auth) {
+      return bad(res, 400, "Suscripción de avisos no válida.");
+    }
+    await store.savePushSubscription(account.id, endpoint, p256dh, auth);
+    res.json({ ok: true });
+  }),
+);
+
+app.post(
+  "/api/push/unsubscribe",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    const endpoint = typeof (req.body as { endpoint?: unknown })?.endpoint === "string"
+      ? String((req.body as { endpoint: string }).endpoint) : "";
+    if (endpoint) await store.deletePushSubscription(endpoint);
+    res.json({ ok: true });
   }),
 );
 

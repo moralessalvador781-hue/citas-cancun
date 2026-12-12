@@ -61,6 +61,17 @@ check("Beto y Carla entran", Boolean(b.token && c.token));
 const noAuth = await call("/api/me");
 check("sin sesión no entra", noAuth.status === 401);
 
+console.log("Sesión guardada por aparato (no se cierra)");
+const a2 = await register(ana);
+check("segundo aparato entra con código", Boolean(a2.token) && a2.token !== a.token);
+const meFirst = await call("/api/me", { token: a.token });
+check("el primer aparato sigue dentro", meFirst.status === 200);
+await call("/api/auth/logout", { method: "POST", token: a2.token, body: {} });
+const meSecond = await call("/api/me", { token: a2.token });
+check("cerrar sesión solo cierra ese aparato", meSecond.status === 401);
+const meFirst2 = await call("/api/me", { token: a.token });
+check("el primer aparato no se cerró", meFirst2.status === 200);
+
 console.log("Perfil 18+");
 const minor = await call("/api/profile", {
   method: "POST", token: a.token,
@@ -144,6 +155,44 @@ const matchesA = await call("/api/matches", { token: a.token });
 check("match listado con último mensaje", matchesA.data.matches[0]?.lastMessage?.body === "¡Hola Beto!");
 const deckAfter = await call("/api/discover", { token: a.token });
 check("ya no aparece quien ya deslicé", !deckAfter.data.profiles.some((p) => p.name === "Beto"));
+
+console.log("Avisos push de mensaje");
+const vapid = await call("/api/push/vapid-public-key", { token: b.token });
+check("llave VAPID pública generada sola", typeof vapid.data.publicKey === "string" && vapid.data.publicKey.length >= 80);
+const { generateKeyPairSync, randomBytes } = await import("node:crypto");
+const kp = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const jwk = kp.publicKey.export({ format: "jwk" });
+const p256dh = Buffer.concat([
+  Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url"),
+]).toString("base64url");
+const sub = await call("/api/push/subscribe", {
+  method: "POST", token: b.token,
+  body: { endpoint: "https://push.example.com/prueba", keys: { p256dh, auth: randomBytes(16).toString("base64url") } },
+});
+check("suscripción push guardada", sub.data.ok === true);
+const msg2 = await call(`/api/matches/${matchId}/messages`, { method: "POST", token: a.token, body: { body: "¿Sigues ahí?" } });
+check("mensaje se manda aunque el push falle", msg2.status === 201);
+check("service worker trae aviso push", sw.includes("showNotification") && sw.includes('"push"'));
+const unsub = await call("/api/push/unsubscribe", {
+  method: "POST", token: b.token, body: { endpoint: "https://push.example.com/prueba" },
+});
+check("quitar suscripción push", unsub.data.ok === true);
+
+console.log("Gratis: 15 swipes al día y luego Premium");
+let lastSwipe = null;
+for (let i = 0; i < 16; i++) {
+  const u = await register(`meta.${stamp}.${i}@prueba.mx`);
+  await call("/api/profile", {
+    method: "POST", token: u.token,
+    body: { name: `Meta${i}`, age: 25, gender: "mujer", seeking: "todos", zone: "centro", intention: "amistad", bio: "", interests: [], photo: null },
+  });
+  lastSwipe = await call("/api/swipe", { method: "POST", token: c.token, body: { toAccountId: u.account.id, kind: "pass" } });
+  if (i === 9) check("a los 10 swipes quedan 5", lastSwipe.data.swipesLeft === 5, `vino ${lastSwipe.data.swipesLeft}`);
+  if (i === 14) check("swipe 15 pasa y quedan 0", lastSwipe.data.ok === true && lastSwipe.data.swipesLeft === 0);
+}
+check("swipe 16 bloqueado con muro Premium", lastSwipe.status === 429 && lastSwipe.data.code === "swipe_limit");
+const deckLimit = await call("/api/discover", { token: c.token });
+check("descubrir reporta 0 restantes", deckLimit.data.swipesLeft === 0 && deckLimit.data.dailyLimit === 15);
 
 console.log("Premium: checkout SPEI y confirmación del fundador");
 const undoFree = await call("/api/swipe/undo", { method: "POST", token: a.token, body: {} });

@@ -204,3 +204,20 @@ label { display: block; margin: 0.8rem 0; font-weight: 600; }
 .stats { padding-left: 1.1rem; }
 code { background: #fdf2f8; padding: 0.15rem 0.45rem; border-radius: 8px; }
 a { color: #be185d; font-weight: 700; }
+
+/* Aviso emergente de mensaje nuevo e insignia en Chats */
+.toast {
+  position: sticky; top: 64px; z-index: 6;
+  display: block; width: calc(100% - 2rem); margin: 0.4rem auto;
+  background: #be185d; color: #fff; font-weight: 700;
+  border: none; border-radius: 999px; padding: 0.7rem 1rem;
+  box-shadow: 0 8px 24px rgba(190, 24, 93, 0.35);
+}
+.tab-icon { position: relative; font-size: 1.25rem; }
+.tab-badge {
+  position: absolute; top: -6px; right: -14px;
+  background: #e11d48; color: #fff; font-weight: 700;
+  border-radius: 999px; min-width: 20px; height: 20px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 0.72rem; padding: 0 0.3rem;
+}

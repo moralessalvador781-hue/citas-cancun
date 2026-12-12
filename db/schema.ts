@@ -141,5 +141,35 @@ export const settings = pgTable("settings", {
   whatsapp: text("whatsapp"),
   saleMode: boolean("sale_mode").default(false).notNull(),
   creatorPinHash: text("creator_pin_hash"),
+  vapidPublicKey: text("vapid_public_key"), // avisos push, se generan solas
+  vapidPrivateKey: text("vapid_private_key"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+// Sesión por aparato: entrar en otro teléfono no cierra la del primero.
+// Se renueva sola al usar la app (90 días; fundador ~10 años).
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: serial("id").primaryKey(),
+    accountId: integer("account_id").references(() => accounts.id).notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("sessions_token_idx").on(t.tokenHash)],
+);
+
+// Suscripción de avisos push web de un aparato (mensaje nuevo de un match).
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: serial("id").primaryKey(),
+    accountId: integer("account_id").references(() => accounts.id).notNull(),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("push_subscriptions_endpoint_idx").on(t.endpoint)],
+);

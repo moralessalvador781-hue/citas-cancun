@@ -5,15 +5,25 @@ pública con servidor y base de datos propios, como Colegio Patria e
 Instituto Nova Tech. **Sin perfiles demo: arranca vacía y honesta.**
 
 **Estado: CONSTRUIDA Y PROBADA LOCALMENTE (2026-12-12).** Build y
-typecheck limpios; pruebas E2E **36/36** (`scripts/e2e-test.mjs`) contra
+typecheck limpios; pruebas E2E **58/58** (`scripts/e2e-test.mjs`) contra
 MemoryStore; captura de la pantalla de acceso verificada en vista de
 teléfono. Falta desplegar (ver abajo).
 
 ## Qué hace
 
 - Registro real con correo + código de 6 dígitos (Brevo; vence en 30 min,
-  5 intentos). Sesión de 90 días; la del fundador no vence en la práctica
-  (10 años) para no pedirle claves cada vez.
+  5 intentos). **La sesión queda guardada en el teléfono y no se cierra:**
+  sesión por aparato (entrar en otro teléfono no cierra la del primero),
+  se renueva sola al usar la app (90 días; fundador ~10 años), el correo
+  queda recordado y un error de red al abrir (servidor despertando)
+  reintenta sin borrar la sesión; solo un 401 pide código de nuevo.
+  Cerrar sesión sigue en el perfil y solo cierra ese aparato.
+- **Aviso de mensaje nuevo:** dentro de la app en vivo (insignia en
+  Chats + aviso emergente «Nuevo mensaje de X» en otra pestaña, sondeo
+  8 s) y **push web con la app cerrada** (VAPID generado solo y guardado
+  en `settings`, sin dependencias: `server/src/push.ts`; botón
+  «🔔 Activar avisos de mensajes» en el perfil; en iPhone requiere la
+  app instalada). Sin correos por mensaje.
 - Perfil solo 18+ (el servidor rechaza menores), foto subida por el
   usuario (se reduce en el teléfono a máx. 900 px), zona de Cancún
   (14 zonas), qué busca, bio e intereses. **GPS opcional** («Usar mi
@@ -34,7 +44,10 @@ teléfono. Falta desplegar (ver abajo).
   bloquear funcionales; los reportes llegan al panel del fundador, que
   puede suspender cuentas. Consejos de seguridad en la app.
 - Premium **$79 MXN/mes** (orden de Salvador 2026-12-12; editable en el
-  panel): likes sin límite (gratis 30/día), ver quién te dio like,
+  panel): **deslizar sin límite (gratis 15 swipes/día**, likes, pases y
+  superlike cuentan; al llegar a 15 sale la pantalla Premium con pago
+  tarjeta/transferencia y «Mañana tienes 15 más»; conteo por día de
+  Cancún), ver quién te dio like,
   5 superlikes/día (gratis 1) y deshacer swipe. Fundador gratis de por
   vida (se marca por correo en el panel).
 - Pagos: enlace Stripe + transferencia SPEI a CLABE Spin con concepto

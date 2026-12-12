@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  api, getPin, getToken, setPin, setToken,
+  api, ApiError, getAdultConfirmed, getEmail, getPin, getToken,
+  setAdultConfirmed, setEmail, setPin, setToken,
   type Account, type ChatMessage, type MatchView, type Profile, type PublicState,
 } from "./api";
 
@@ -101,41 +102,251 @@ function InstallButton({ small }: { small?: boolean }) {
   );
 }
 
+
+// Avisos push web: permiso + suscripción guardada en el servidor.
+// En iPhone solo funciona con la app instalada en pantalla de inicio.
+function urlBase64ToUint8Array(base64: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const raw = atob((base64 + padding).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+function pushSupported(): boolean {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+async function enablePush(): Promise<string> {
+  if (!pushSupported()) {
+    return "Este navegador no permite avisos con la app cerrada. En iPhone instala la app en tu pantalla de inicio y vuelve a intentar.";
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") return "Permiso de avisos no concedido. Puedes activarlo en los ajustes del navegador.";
+  const reg = await navigator.serviceWorker.ready;
+  const { publicKey } = await api.pushVapidKey();
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey) as BufferSource,
+    });
+  }
+  const json = sub.toJSON();
+  await api.pushSubscribe({
+    endpoint: sub.endpoint,
+    keys: { p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" },
+  });
+  return "🔔 Avisos activados: te avisamos cuando te llegue un mensaje, aunque cierres la app.";
+}
+
+function NotificationsButton() {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const already = pushSupported() && Notification.permission === "granted";
+  return (
+    <div>
+      <button
+        className="ghost"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            setMessage(await enablePush());
+          } catch {
+            setMessage("No se pudieron activar los avisos. Inténtalo de nuevo.");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        🔔 {already ? "Avisos de mensajes activados" : "Activar avisos de mensajes"}
+      </button>
+      {message && <p className="muted small">{message}</p>}
+      {!pushSupported() && (
+        <p className="muted small">
+          Con la app abierta igual te avisamos aquí dentro. En iPhone, instala la app
+          (Compartir → Agregar a pantalla de inicio) para avisos con la app cerrada.
+        </p>
+      )}
+    </div>
+  );
+}
+
+// Botones de pago Premium (tarjeta y transferencia), usados en el perfil
+// y en la pantalla de «ya usaste tus 15 de hoy».
+function PremiumPay({ state, onActive }: { state: PublicState; onActive?: () => void }) {
+  const [checkout, setCheckout] = useState<{
+    folio: string; amount: number; stripeLink: string | null;
+    clabe: string | null; concept: string; note: string;
+  } | null>(null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  async function pay(method: "stripe" | "spei") {
+    setError("");
+    setMessage("");
+    try {
+      const res = await api.premiumCheckout(method);
+      setCheckout(res);
+      if (method === "stripe" && res.stripeLink) window.open(res.stripeLink, "_blank");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function checkPremium() {
+    try {
+      const res = await api.premiumStatus();
+      if (res.premium) {
+        setMessage("🎉 Tu Premium ya está activo.");
+        onActive?.();
+      } else {
+        setMessage(res.pending ? "Tu pago sigue en revisión. Se activa solo en minutos." : "Aún no vemos tu pago.");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  if (!state.saleMode) return <p className="muted">La venta de Premium aún no está encendida.</p>;
+  return (
+    <div>
+      <div className="row-actions">
+        <button className="primary small-btn" onClick={() => pay("stripe")}>💳 Pagar con tarjeta</button>
+        <button className="ghost small-btn" onClick={() => pay("spei")}>🏦 Transferencia</button>
+      </div>
+      {checkout && (
+        <div className="checkout-box">
+          <p><strong>Folio {checkout.folio}</strong> · ${checkout.amount} MXN</p>
+          {checkout.clabe && (
+            <>
+              <p>CLABE: <code>{checkout.clabe}</code>{" "}
+                <button className="ghost small-btn" onClick={() => navigator.clipboard?.writeText(checkout.clabe ?? "")}>
+                  Copiar CLABE
+                </button>
+              </p>
+              <p>Concepto: <code>{checkout.concept}</code> (solo esa palabra)</p>
+            </>
+          )}
+          <p className="muted small">{checkout.note}</p>
+          <button className="ghost small-btn" onClick={checkPremium}>Ya pagué, revisar</button>
+        </div>
+      )}
+      {message && <p>{message}</p>}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<PublicState | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [view, setView] = useState<"discover" | "nearby" | "likes" | "matches" | "profile">("discover");
   const [loading, setLoading] = useState(true);
+  const [bootMsg, setBootMsg] = useState("Cargando Citas Cancún…");
   const [error, setError] = useState("");
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const seenUnreadRef = useRef<Map<number, string> | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
-  const refreshMe = useCallback(async () => {
-    if (!getToken()) return;
-    try {
-      const me = await api.me();
-      setAccount(me.account);
-      setProfile(me.profile);
-    } catch {
-      setToken("");
-      setAccount(null);
-      setProfile(null);
+  // Al abrir: si hay sesión guardada en el teléfono entra directo, sin
+  // correo ni código. Un error de red (servidor despertando) NUNCA
+  // borra la sesión: se reintenta; solo un 401 la da por vencida.
+  const boot = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    navigator.storage?.persist?.().catch(() => undefined);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        const [st, me] = await Promise.all([
+          api.state(),
+          getToken() ? api.me() : Promise.resolve(null),
+        ]);
+        setState(st);
+        if (me) {
+          setAccount(me.account);
+          setProfile(me.profile);
+          setEmail(me.account.email);
+        }
+        setLoading(false);
+        return;
+      } catch (e) {
+        const status = e instanceof ApiError ? e.status : 0;
+        if (status === 401) {
+          // Sesión vencida de verdad: se pide código, con el correo ya puesto.
+          setToken("");
+          try { setState(await api.state()); } catch { /* sigue abajo */ }
+          setLoading(false);
+          return;
+        }
+        setBootMsg(
+          getToken()
+            ? "Conectando… tu sesión está guardada, no necesitas tu correo."
+            : "Conectando con el servidor…",
+        );
+        await new Promise((r) => setTimeout(r, 3000));
+      }
     }
+    setError("No se pudo conectar con el servidor. Revisa tu internet y toca Reintentar.");
+    setLoading(false);
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        setState(await api.state());
-      } catch {
-        setError("No se pudo conectar con el servidor. Revisa tu internet.");
-      }
-      await refreshMe();
-      setLoading(false);
-    })();
-  }, [refreshMe]);
+  useEffect(() => { void boot(); }, [boot]);
 
-  if (loading) return <div className="center-screen"><p>Cargando Citas Cancún…</p></div>;
-  if (!state) return <div className="center-screen"><p>{error || "Sin conexión."}</p></div>;
+  // Aviso en vivo dentro de la app: sondeo de mensajes sin leer,
+  // insignia en Chats y aviso emergente si estás en otra pestaña.
+  useEffect(() => {
+    if (!account || !profile) return;
+    let alive = true;
+    async function poll() {
+      try {
+        const res = await api.matches();
+        if (!alive) return;
+        const total = res.matches.reduce((n, m) => n + m.unread, 0);
+        setUnreadTotal(total);
+        const nav = navigator as { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+        if (total > 0) nav.setAppBadge?.(total).catch(() => undefined);
+        else nav.clearAppBadge?.().catch(() => undefined);
+        const current = new Map(
+          res.matches
+            .filter((m) => m.unread > 0 && m.lastMessage && !m.lastMessage.fromMe)
+            .map((m) => [m.id, m.lastMessage!.createdAt] as [number, string]),
+        );
+        const seen = seenUnreadRef.current;
+        if (seen && viewRef.current !== "matches") {
+          for (const m of res.matches) {
+            const at = current.get(m.id);
+            if (at && seen.get(m.id) !== at) {
+              setToast(`💬 Nuevo mensaje de ${m.profile.name}`);
+              break;
+            }
+          }
+        }
+        seenUnreadRef.current = current;
+      } catch {
+        // Sin conexión momentánea: el siguiente sondeo lo intenta.
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 8000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [account, profile]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  if (loading) return <div className="center-screen"><p>{bootMsg}</p></div>;
+  if (!state) {
+    return (
+      <div className="center-screen">
+        <div className="login-card">
+          <p>{error || "Sin conexión."}</p>
+          <button className="primary" onClick={() => void boot()}>Reintentar</button>
+        </div>
+      </div>
+    );
+  }
 
   if (!account) {
     return (
@@ -168,8 +379,19 @@ export default function App() {
         <InstallButton small />
         {account.premium && <span className="premium-badge">{account.freeForever ? "Fundador" : "Premium"}</span>}
       </header>
+      {toast && (
+        <button className="toast" onClick={() => { setToast(null); setView("matches"); }}>
+          {toast} — tocar para abrir
+        </button>
+      )}
       <main className="main">
-        {view === "discover" && <Discover state={state} account={account} />}
+        {view === "discover" && (
+          <Discover
+            state={state}
+            account={account}
+            onPremiumActive={() => setAccount({ ...account, premium: true })}
+          />
+        )}
         {view === "nearby" && <Nearby />}
         {view === "likes" && (
           <Likes state={state} account={account} onPremium={() => setView("profile")} />
@@ -194,7 +416,10 @@ export default function App() {
         <button className={view === "discover" ? "active" : ""} onClick={() => setView("discover")}>🔥<span>Descubrir</span></button>
         <button className={view === "nearby" ? "active" : ""} onClick={() => setView("nearby")}>📍<span>Cerca</span></button>
         <button className={view === "likes" ? "active" : ""} onClick={() => setView("likes")}>💛<span>Likes</span></button>
-        <button className={view === "matches" ? "active" : ""} onClick={() => setView("matches")}>💬<span>Chats</span></button>
+        <button className={view === "matches" ? "active" : ""} onClick={() => setView("matches")}>
+          <span className="tab-icon">💬{unreadTotal > 0 && <span className="tab-badge">{unreadTotal}</span>}</span>
+          <span>Chats</span>
+        </button>
         <button className={view === "profile" ? "active" : ""} onClick={() => setView("profile")}>👤<span>Perfil</span></button>
       </nav>
     </div>
@@ -208,19 +433,21 @@ function Login({
   state: PublicState;
   onLogin: (account: Account, profile: Profile | null) => void;
 }) {
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(getEmail());
   const [code, setCode] = useState("");
   const [step, setStep] = useState<"email" | "code">("email");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [adult, setAdult] = useState(false);
+  const [adult, setAdult] = useState(getAdultConfirmed());
 
   async function requestCode() {
     setError("");
     if (!adult) return setError("Confirma que tienes 18 años o más.");
     setBusy(true);
     try {
+      setEmail(email.trim());
+      setAdultConfirmed();
       const res = await api.requestCode(email.trim());
       setMessage(res.message + (res.devCode ? ` (prueba local: ${res.devCode})` : ""));
       setStep("code");
@@ -237,6 +464,8 @@ function Login({
     try {
       const res = await api.verifyCode(email.trim(), code.trim());
       setToken(res.token);
+      setEmail(res.account.email);
+      navigator.storage?.persist?.().catch(() => undefined);
       onLogin(res.account, res.profile);
     } catch (e) {
       setError((e as Error).message);
@@ -276,7 +505,7 @@ function Login({
             <button className="primary" disabled={busy || !email.trim()} onClick={requestCode}>
               Enviarme mi código
             </button>
-            <p className="muted small">Sin contraseña: te llega un código de 6 dígitos a tu correo.</p>
+            <p className="muted small">Sin contraseña: te llega un código de 6 dígitos a tu correo. Tu sesión queda guardada en este teléfono.</p>
           </>
         ) : (
           <>
@@ -299,7 +528,7 @@ function Login({
         )}
         {error && <p className="error">{error}</p>}
         <p className="muted small">
-          Premium ${state.premiumPrice} MXN/mes: likes sin límite, ver quién te dio like y deshacer.
+          Premium ${state.premiumPrice} MXN/mes: desliza sin límite (gratis 15 al día), ve quién te dio like y deshace.
         </p>
         <InstallButton />
       </div>
@@ -569,7 +798,7 @@ function ProfileCard({ profile }: { profile: Profile }) {
   );
 }
 
-function Discover({ state, account }: { state: PublicState; account: Account }) {
+function Discover({ state, account, onPremiumActive }: { state: PublicState; account: Account; onPremiumActive: () => void }) {
   const [deck, setDeck] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -579,6 +808,8 @@ function Discover({ state, account }: { state: PublicState; account: Account }) 
   const [minAge, setMinAge] = useState(18);
   const [maxAge, setMaxAge] = useState(99);
   const [intention, setIntention] = useState("");
+  const [swipesLeft, setSwipesLeft] = useState<number | null>(null);
+  const [dailyLimit, setDailyLimit] = useState(15);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -586,6 +817,8 @@ function Discover({ state, account }: { state: PublicState; account: Account }) 
     try {
       const res = await api.discover({ maxKm, minAge, maxAge, intention });
       setDeck(res.profiles);
+      setSwipesLeft(res.swipesLeft);
+      setDailyLimit(res.dailyLimit);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -603,10 +836,17 @@ function Discover({ state, account }: { state: PublicState; account: Account }) 
     setDeck((d) => d.slice(1));
     try {
       const res = await api.swipe(target.accountId, kind);
+      setSwipesLeft(res.swipesLeft);
+      setDailyLimit(res.dailyLimit);
       if (res.match) setMatch(res.match.profile);
     } catch (e) {
-      setError((e as Error).message);
-      setDeck((d) => [target, ...d]);
+      if (e instanceof ApiError && e.code === "swipe_limit") {
+        setSwipesLeft(0);
+        setDeck((d) => [target, ...d]);
+      } else {
+        setError((e as Error).message);
+        setDeck((d) => [target, ...d]);
+      }
     }
   }
 
@@ -661,8 +901,20 @@ function Discover({ state, account }: { state: PublicState; account: Account }) 
           <button className="primary small-btn" onClick={() => setMatch(null)}>Seguir descubriendo</button>
         </div>
       )}
+      {!account.premium && swipesLeft !== null && swipesLeft > 0 && swipesLeft <= 5 && (
+        <p className="muted small">Te quedan {swipesLeft} hoy</p>
+      )}
       {loading ? (
         <p className="muted">Buscando gente cercana…</p>
+      ) : !account.premium && swipesLeft === 0 ? (
+        <div className="empty">
+          <h3>Ya usaste tus {dailyLimit} de hoy</h3>
+          <p>
+            Hazte Premium por ${state.premiumPrice} al mes para seguir deslizando sin límite.
+          </p>
+          <PremiumPay state={state} onActive={onPremiumActive} />
+          <p className="muted">Mañana tienes {dailyLimit} más.</p>
+        </div>
       ) : !current ? (
         <div className="empty">
           <p>🌴 Ya viste a todas las personas cercanas por ahora.</p>
@@ -784,7 +1036,11 @@ function Matches() {
   const load = useCallback(() => {
     api.matches().then((res) => setMatches(res.matches)).catch((e) => setError((e as Error).message));
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 8000);
+    return () => clearInterval(timer);
+  }, [load]);
   const open = matches.find((m) => m.id === openId);
   if (open) {
     return <Chat match={open} onBack={() => { setOpenId(null); load(); }} />;
@@ -911,38 +1167,6 @@ function MyProfile({
   onLogout: () => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [checkout, setCheckout] = useState<{
-    folio: string; amount: number; stripeLink: string | null;
-    clabe: string | null; concept: string; note: string;
-  } | null>(null);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  async function pay(method: "stripe" | "spei") {
-    setError("");
-    setMessage("");
-    try {
-      const res = await api.premiumCheckout(method);
-      setCheckout(res);
-      if (method === "stripe" && res.stripeLink) window.open(res.stripeLink, "_blank");
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
-  async function checkPremium() {
-    try {
-      const res = await api.premiumStatus();
-      if (res.premium) {
-        onAccount({ ...account, premium: true, premiumUntil: res.premiumUntil, freeForever: res.freeForever });
-        setMessage("🎉 Tu Premium ya está activo.");
-      } else {
-        setMessage(res.pending ? "Tu pago sigue en revisión. Se activa solo en minutos." : "Aún no vemos tu pago.");
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
 
   if (editing) {
     return (
@@ -978,39 +1202,24 @@ function MyProfile({
         ) : (
           <>
             <ul>
-              <li>Likes sin límite (gratis: 30 al día)</li>
+              <li>Deslizar sin límite (gratis: 15 swipes al día)</li>
               <li>Ver quién te dio like</li>
               <li>5 superlikes al día y deshacer swipe</li>
             </ul>
-            {state.saleMode ? (
-              <div className="row-actions">
-                <button className="primary small-btn" onClick={() => pay("stripe")}>💳 Pagar con tarjeta</button>
-                <button className="ghost small-btn" onClick={() => pay("spei")}>🏦 Transferencia</button>
-              </div>
-            ) : (
-              <p className="muted">La venta de Premium aún no está encendida.</p>
-            )}
-            {checkout && (
-              <div className="checkout-box">
-                <p><strong>Folio {checkout.folio}</strong> · ${checkout.amount} MXN</p>
-                {checkout.clabe && (
-                  <>
-                    <p>CLABE: <code>{checkout.clabe}</code>{" "}
-                      <button className="ghost small-btn" onClick={() => navigator.clipboard?.writeText(checkout.clabe ?? "")}>
-                        Copiar CLABE
-                      </button>
-                    </p>
-                    <p>Concepto: <code>{checkout.concept}</code> (solo esa palabra)</p>
-                  </>
-                )}
-                <p className="muted small">{checkout.note}</p>
-                <button className="ghost small-btn" onClick={checkPremium}>Ya pagué, revisar</button>
-              </div>
-            )}
+            <PremiumPay
+              state={state}
+              onActive={() => onAccount({ ...account, premium: true })}
+            />
           </>
         )}
-        {message && <p>{message}</p>}
-        {error && <p className="error">{error}</p>}
+      </div>
+
+      <div className="premium-box">
+        <h3>🔔 Avisos de mensajes</h3>
+        <p className="muted small">
+          Te avisamos cuando te llegue un mensaje de un match, también con la app cerrada.
+        </p>
+        <NotificationsButton />
       </div>
 
       <CreatorPanel state={state} />

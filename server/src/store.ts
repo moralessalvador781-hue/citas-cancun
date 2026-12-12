@@ -90,7 +90,18 @@ export type Settings = {
   whatsapp: string | null;
   saleMode: boolean;
   creatorPinHash: string | null;
+  vapidPublicKey: string | null; // llaves VAPID de avisos push (se generan solas)
+  vapidPrivateKey: string | null;
   updatedAt: string;
+};
+
+export type PushSubscription = {
+  id: number;
+  accountId: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  createdAt: string;
 };
 
 export type BankNotice = {
@@ -114,7 +125,15 @@ export interface Store {
   getAccountById(id: number): Promise<Account | null>;
   getAccountByEmail(email: string): Promise<Account | null>;
   setSession(id: number, tokenHash: string | null, expiresAt: string | null): Promise<void>;
+  // Sesiones por aparato: entrar en otro teléfono no cierra la del primero.
+  createSession(accountId: number, tokenHash: string, expiresAt: string): Promise<void>;
+  touchSession(tokenHash: string, expiresAt: string): Promise<void>;
+  deleteSession(tokenHash: string): Promise<void>;
   getAccountBySessionHash(tokenHash: string): Promise<(Account & { sessionExpiresAt: string | null }) | null>;
+  // Avisos push web por aparato
+  savePushSubscription(accountId: number, endpoint: string, p256dh: string, auth: string): Promise<void>;
+  listPushSubscriptions(accountId: number): Promise<PushSubscription[]>;
+  deletePushSubscription(endpoint: string): Promise<void>;
   setPremiumUntil(id: number, until: string | null): Promise<void>;
   setFreeForever(id: number, value: boolean): Promise<void>;
   setBanned(id: number, value: boolean): Promise<void>;
@@ -190,8 +209,11 @@ class MemoryStore implements Store {
   private notices: BankNotice[] = [];
   private settings: Settings = {
     id: 1, premiumPrice: 79, stripeLinkPremium: null, clabe: null,
-    whatsapp: null, saleMode: false, creatorPinHash: null, updatedAt: now(),
+    whatsapp: null, saleMode: false, creatorPinHash: null,
+    vapidPublicKey: null, vapidPrivateKey: null, updatedAt: now(),
   };
+  private sessions: { accountId: number; tokenHash: string; expiresAt: string }[] = [];
+  private pushSubs: PushSubscription[] = [];
 
   async init(): Promise<void> {
     console.warn("[store] Sin DATABASE_URL: usando MemoryStore (los datos se pierden al reiniciar).");
@@ -211,8 +233,39 @@ class MemoryStore implements Store {
     if (a) { a.sessionTokenHash = tokenHash; a.sessionExpiresAt = expiresAt; }
   }
   async getAccountBySessionHash(tokenHash: string) {
+    const sess = this.sessions.find((x) => x.tokenHash === tokenHash);
+    if (sess) {
+      const a = this.accounts.find((x) => x.id === sess.accountId);
+      return a ? { ...a, sessionExpiresAt: sess.expiresAt } : null;
+    }
+    // Sesión vieja (antes de sesiones por aparato): sigue valiendo.
     const a = this.accounts.find((x) => x.sessionTokenHash === tokenHash);
     return a ? { ...a } : null;
+  }
+  async createSession(accountId: number, tokenHash: string, expiresAt: string) {
+    this.sessions.push({ accountId, tokenHash, expiresAt });
+  }
+  async touchSession(tokenHash: string, expiresAt: string) {
+    const sess = this.sessions.find((x) => x.tokenHash === tokenHash);
+    if (sess) sess.expiresAt = expiresAt;
+    const a = this.accounts.find((x) => x.sessionTokenHash === tokenHash);
+    if (a) a.sessionExpiresAt = expiresAt;
+  }
+  async deleteSession(tokenHash: string) {
+    this.sessions = this.sessions.filter((x) => x.tokenHash !== tokenHash);
+    const a = this.accounts.find((x) => x.sessionTokenHash === tokenHash);
+    if (a) { a.sessionTokenHash = null; a.sessionExpiresAt = null; }
+  }
+  async savePushSubscription(accountId: number, endpoint: string, p256dh: string, auth: string) {
+    const existing = this.pushSubs.find((x) => x.endpoint === endpoint);
+    if (existing) { existing.accountId = accountId; existing.p256dh = p256dh; existing.auth = auth; return; }
+    this.pushSubs.push({ id: this.seq++, accountId, endpoint, p256dh, auth, createdAt: now() });
+  }
+  async listPushSubscriptions(accountId: number) {
+    return this.pushSubs.filter((x) => x.accountId === accountId).map((x) => ({ ...x }));
+  }
+  async deletePushSubscription(endpoint: string) {
+    this.pushSubs = this.pushSubs.filter((x) => x.endpoint !== endpoint);
   }
   async setPremiumUntil(id: number, until: string | null) { const a = this.accounts.find((x) => x.id === id); if (a) a.premiumUntil = until; }
   async setFreeForever(id: number, value: boolean) { const a = this.accounts.find((x) => x.id === id); if (a) a.freeForever = value; }
@@ -398,7 +451,13 @@ const toSettings = (r: Row): Settings => ({
   whatsapp: r.whatsapp == null ? null : String(r.whatsapp),
   saleMode: Boolean(r.sale_mode),
   creatorPinHash: r.creator_pin_hash == null ? null : String(r.creator_pin_hash),
+  vapidPublicKey: r.vapid_public_key == null ? null : String(r.vapid_public_key),
+  vapidPrivateKey: r.vapid_private_key == null ? null : String(r.vapid_private_key),
   updatedAt: iso(r.updated_at) ?? now(),
+});
+const toPushSub = (r: Row): PushSubscription => ({
+  id: Number(r.id), accountId: Number(r.account_id), endpoint: String(r.endpoint),
+  p256dh: String(r.p256dh), auth: String(r.auth), createdAt: iso(r.created_at) ?? now(),
 });
 const toNotice = (r: Row): BankNotice => ({
   id: Number(r.id), messageId: String(r.message_id), amountMxn: Number(r.amount_mxn),
@@ -438,8 +497,41 @@ class PgStore implements Store {
     await this.pool.query("UPDATE accounts SET session_token_hash = $2, session_expires_at = $3 WHERE id = $1", [id, tokenHash, expiresAt]);
   }
   async getAccountBySessionHash(tokenHash: string) {
-    const r = await this.one("SELECT * FROM accounts WHERE session_token_hash = $1", [tokenHash]);
-    return r ? { ...toAccount(r), sessionExpiresAt: iso(r.session_expires_at) } : null;
+    const r = await this.one(
+      `SELECT a.*, s.expires_at AS sess_expires_at FROM sessions s
+       JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = $1`, [tokenHash]);
+    if (r) return { ...toAccount(r), sessionExpiresAt: iso(r.sess_expires_at) };
+    // Sesión vieja (antes de sesiones por aparato): sigue valiendo.
+    const legacy = await this.one("SELECT * FROM accounts WHERE session_token_hash = $1", [tokenHash]);
+    return legacy ? { ...toAccount(legacy), sessionExpiresAt: iso(legacy.session_expires_at) } : null;
+  }
+  async createSession(accountId: number, tokenHash: string, expiresAt: string) {
+    await this.pool.query(
+      "INSERT INTO sessions (account_id, token_hash, expires_at) VALUES ($1,$2,$3) ON CONFLICT (token_hash) DO NOTHING",
+      [accountId, tokenHash, expiresAt]);
+  }
+  async touchSession(tokenHash: string, expiresAt: string) {
+    await this.pool.query("UPDATE sessions SET expires_at=$2 WHERE token_hash=$1", [tokenHash, expiresAt]);
+    await this.pool.query("UPDATE accounts SET session_expires_at=$2 WHERE session_token_hash=$1", [tokenHash, expiresAt]);
+  }
+  async deleteSession(tokenHash: string) {
+    await this.pool.query("DELETE FROM sessions WHERE token_hash=$1", [tokenHash]);
+    await this.pool.query(
+      "UPDATE accounts SET session_token_hash=NULL, session_expires_at=NULL WHERE session_token_hash=$1",
+      [tokenHash]);
+  }
+  async savePushSubscription(accountId: number, endpoint: string, p256dh: string, auth: string) {
+    await this.pool.query(
+      `INSERT INTO push_subscriptions (account_id, endpoint, p256dh, auth) VALUES ($1,$2,$3,$4)
+       ON CONFLICT (endpoint) DO UPDATE SET account_id=EXCLUDED.account_id,
+         p256dh=EXCLUDED.p256dh, auth=EXCLUDED.auth`,
+      [accountId, endpoint, p256dh, auth]);
+  }
+  async listPushSubscriptions(accountId: number) {
+    return (await this.all("SELECT * FROM push_subscriptions WHERE account_id=$1 ORDER BY id", [accountId])).map(toPushSub);
+  }
+  async deletePushSubscription(endpoint: string) {
+    await this.pool.query("DELETE FROM push_subscriptions WHERE endpoint=$1", [endpoint]);
   }
   async setPremiumUntil(id: number, until: string | null) {
     await this.pool.query("UPDATE accounts SET premium_until = $2 WHERE id = $1", [id, until]);
@@ -595,8 +687,10 @@ class PgStore implements Store {
     const next = { ...current, ...patch };
     const r = await this.one(
       `UPDATE settings SET premium_price=$2, stripe_link_premium=$3, clabe=$4, whatsapp=$5,
-         sale_mode=$6, creator_pin_hash=$7, updated_at=now() WHERE id=$1 RETURNING *`,
-      [current.id, next.premiumPrice, next.stripeLinkPremium, next.clabe, next.whatsapp, next.saleMode, next.creatorPinHash]);
+         sale_mode=$6, creator_pin_hash=$7, vapid_public_key=$8, vapid_private_key=$9,
+         updated_at=now() WHERE id=$1 RETURNING *`,
+      [current.id, next.premiumPrice, next.stripeLinkPremium, next.clabe, next.whatsapp,
+       next.saleMode, next.creatorPinHash, next.vapidPublicKey, next.vapidPrivateKey]);
     return toSettings(r!);
   }
   async getBankNotice(messageId: string) {
