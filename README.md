@@ -16,8 +16,16 @@ teléfono. Falta desplegar (ver abajo).
   (10 años) para no pedirle claves cada vez.
 - Perfil solo 18+ (el servidor rechaza menores), foto subida por el
   usuario (se reduce en el teléfono a máx. 900 px), zona de Cancún
-  (14 zonas), qué busca, bio e intereses. **Nunca ubicación exacta:**
-  solo zona y distancia aproximada entre zonas.
+  (14 zonas), qué busca, bio e intereses. **GPS opcional** («Usar mi
+  ubicación» en el perfil, se puede quitar): se guarda redondeado a
+  ~1 km y Descubrir ordena por distancia real en km si ambos lo tienen;
+  si no, por distancia entre zonas. **Nunca ubicación exacta** y las
+  coordenadas de nadie salen del servidor.
+- **Instalable como app (PWA):** manifest «Citas Cancún», iconos 192/512
+  y service worker servidos desde el servidor (`server/src/pwa.ts`, sin
+  binarios en el repo); botón «📲 Descargar la app» en la pantalla
+  principal y en la barra superior, con instrucciones si el navegador
+  no ofrece el prompt.
 - Descubrir deslizando ordenado por distancia, con filtros (distancia,
   edad, intención) y respeto mutuo de preferencias; «Cerca de ti»;
   like/superlike/pase; match solo con like mutuo; chat entre usuarios

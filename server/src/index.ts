@@ -1,6 +1,7 @@
 // Citas Cancún — servidor Express (versión pública y real).
 // Registro real con correo + código de 6 dígitos, perfiles 18+ por zona
-// de Cancún (nunca ubicación exacta), deslizar por distancia entre zonas,
+// de Cancún y GPS opcional redondeado a ~1 km (nunca ubicación exacta),
+// deslizar por distancia real o entre zonas,
 // like/superlike, match mutuo, chat entre usuarios reales, filtros,
 // cerca de ti, quién te dio like, reportar/bloquear y Premium
 // ($79 MXN/mes por defecto, editable en el panel del fundador).
@@ -16,6 +17,7 @@ import { createStore, type Account, type Profile, type Store } from "./store.js"
 import { hashSecret, hashToken, newAccessCode, newFolio, newSessionToken, verifySecret } from "./auth.js";
 import { mailConfigured, sendLoginCodeEmail, sendPremiumEmail } from "./mail.js";
 import { pollSpeiNotices } from "./gmail.js";
+import { MANIFEST, SERVICE_WORKER, ICON_192_PNG_BASE64, ICON_512_PNG_BASE64 } from "./pwa.js";
 
 export const WHATSAPP = "9981838125";
 export const DEFAULT_PREMIUM_PRICE = 79; // MXN/mes (orden de Salvador 2026-12-12)
@@ -30,8 +32,8 @@ const PREMIUM_DAILY_SUPERLIKES = 5;
 const MAX_PHOTO_CHARS = 2_000_000; // data URI ~1.5 MB
 
 // Zonas de Cancún con coordenadas aproximadas del centro de la zona,
-// solo para ordenar por distancia. Nunca se guarda ni se muestra la
-// ubicación exacta de nadie: solo su zona.
+// solo para ordenar por distancia. El GPS es opcional y se guarda
+// redondeado a ~1 km (2 decimales): nunca la ubicación exacta de nadie.
 export const ZONES: Record<string, { label: string; lat: number; lng: number }> = {
   "zona-hotelera": { label: "Zona Hotelera", lat: 21.132, lng: -86.752 },
   centro: { label: "Centro", lat: 21.161, lng: -86.851 },
@@ -49,16 +51,32 @@ export const ZONES: Record<string, { label: string; lat: number; lng: number }> 
   "playa-mujeres": { label: "Costa Mujeres", lat: 21.245, lng: -86.815 },
 };
 
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(lat2 - lat1);
+  const dLng = rad(lng2 - lng1);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
+}
+
 function zoneDistanceKm(a: string, b: string): number {
   const za = ZONES[a];
   const zb = ZONES[b];
   if (!za || !zb) return 999;
-  const rad = (d: number) => (d * Math.PI) / 180;
-  const dLat = rad(zb.lat - za.lat);
-  const dLng = rad(zb.lng - za.lng);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(za.lat)) * Math.cos(rad(zb.lat)) * Math.sin(dLng / 2) ** 2;
-  return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
+  return haversineKm(za.lat, za.lng, zb.lat, zb.lng);
 }
+
+// Distancia entre dos perfiles: real en km si ambos tienen GPS;
+// si falta el GPS de alguno, la distancia entre zonas como antes.
+function profileDistanceKm(me: Profile, other: Profile): number {
+  if (me.lat != null && me.lng != null && other.lat != null && other.lng != null) {
+    return haversineKm(me.lat, me.lng, other.lat, other.lng);
+  }
+  return zoneDistanceKm(me.zone, other.zone);
+}
+
+// GPS opcional: se guarda redondeado a 2 decimales (~1 km).
+const roundGps = (v: number) => Math.round(v * 100) / 100;
 
 const app = express();
 const store: Store = createStore();
@@ -124,6 +142,27 @@ async function confirmPayment(paymentId: number, method: string): Promise<boolea
 
 app.get("/health", (_req, res) => res.json({ ok: true, store: store.kind }));
 
+// --- PWA instalable: manifest, service worker e iconos desde el servidor ---
+app.get("/manifest.webmanifest", (_req, res) => {
+  res.setHeader("Content-Type", "application/manifest+json");
+  res.json(MANIFEST);
+});
+app.get("/sw.js", (_req, res) => {
+  res.setHeader("Content-Type", "application/javascript");
+  res.setHeader("Cache-Control", "no-cache");
+  res.send(SERVICE_WORKER);
+});
+app.get("/icon-192.png", (_req, res) => {
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.send(Buffer.from(ICON_192_PNG_BASE64, "base64"));
+});
+app.get("/icon-512.png", (_req, res) => {
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.send(Buffer.from(ICON_512_PNG_BASE64, "base64"));
+});
+
 // --- Webhook de Stripe (antes de express.json: necesita el cuerpo crudo) ---
 const stripeSecret = process.env.STRIPE_SECRET_KEY ?? "";
 const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET ?? "";
@@ -179,7 +218,7 @@ async function requireAccount(req: express.Request, res: express.Response): Prom
   return account;
 }
 
-function publicProfile(p: Profile, fromZone?: string) {
+function publicProfile(p: Profile, from?: Profile | null) {
   return {
     accountId: p.accountId,
     name: p.name,
@@ -191,13 +230,14 @@ function publicProfile(p: Profile, fromZone?: string) {
     bio: p.bio,
     interests: p.interests,
     photo: p.photo,
-    distanceKm: fromZone ? zoneDistanceKm(fromZone, p.zone) : null,
+    // Solo la distancia: las coordenadas de nadie salen del servidor.
+    distanceKm: from ? profileDistanceKm(from, p) : null,
   };
 }
 
 function myProfileView(p: Profile | null) {
   if (!p) return null;
-  return { ...publicProfile(p), seeking: p.seeking, hidden: p.hidden };
+  return { ...publicProfile(p), seeking: p.seeking, hidden: p.hidden, hasGps: p.lat != null && p.lng != null };
 }
 
 function accountView(a: Account) {
@@ -300,7 +340,7 @@ app.get(
   }),
 );
 
-// --- Perfil (solo 18+, solo zona) ---
+// --- Perfil (solo 18+, zona y GPS opcional) ---
 app.post(
   "/api/profile",
   wrap(async (req, res) => {
@@ -319,6 +359,25 @@ app.post(
       : [];
     const photo = typeof b.photo === "string" && b.photo.length > 0 ? b.photo : null;
     const hidden = b.hidden === true;
+    // GPS opcional: sin lat/lng en el cuerpo se conserva el guardado;
+    // lat/lng en null lo quita; con números se guarda redondeado a ~1 km.
+    const existing = await store.getProfile(account.id);
+    let lat: number | null = existing?.lat ?? null;
+    let lng: number | null = existing?.lng ?? null;
+    if ("lat" in b || "lng" in b) {
+      if (b.lat == null && b.lng == null) {
+        lat = null;
+        lng = null;
+      } else {
+        const la = Number(b.lat);
+        const ln = Number(b.lng);
+        if (!Number.isFinite(la) || !Number.isFinite(ln) || la < -90 || la > 90 || ln < -180 || ln > 180) {
+          return bad(res, 400, "Ubicación no válida.");
+        }
+        lat = roundGps(la);
+        lng = roundGps(ln);
+      }
+    }
     if (name.length < 2 || name.length > 40) return bad(res, 400, "Escribe tu nombre (2 a 40 letras).");
     if (!Number.isInteger(age) || age < 18) return bad(res, 400, "Citas Cancún es solo para mayores de 18 años.");
     if (age > 99) return bad(res, 400, "Edad no válida.");
@@ -331,7 +390,7 @@ app.post(
       if (photo.length > MAX_PHOTO_CHARS) return bad(res, 400, "La foto es muy pesada. Usa una más ligera.");
     }
     const saved = await store.saveProfile(account.id, {
-      name, age, gender, seeking, zone, intention, bio, interests, photo, hidden,
+      name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, hidden,
     });
     res.json({ ok: true, profile: myProfileView(saved) });
   }),
@@ -364,7 +423,7 @@ async function discoverable(account: Account, me: Profile): Promise<Profile[]> {
     if (!other || other.banned) continue;
     out.push(p);
   }
-  out.sort((a, b) => zoneDistanceKm(me.zone, a.zone) - zoneDistanceKm(me.zone, b.zone));
+  out.sort((a, b) => profileDistanceKm(me, a) - profileDistanceKm(me, b));
   return out;
 }
 
@@ -381,12 +440,12 @@ app.get(
     const intention = String(req.query.intention ?? "");
     let list = await discoverable(account, me);
     list = list.filter((p) => {
-      if (maxKm > 0 && zoneDistanceKm(me.zone, p.zone) > maxKm) return false;
+      if (maxKm > 0 && profileDistanceKm(me, p) > maxKm) return false;
       if (p.age < minAge || p.age > maxAge) return false;
       if (intention && p.intention !== intention) return false;
       return true;
     });
-    res.json({ ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me.zone)) });
+    res.json({ ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me)) });
   }),
 );
 
@@ -398,7 +457,7 @@ app.get(
     const me = await store.getProfile(account.id);
     if (!me) return bad(res, 400, "Primero crea tu perfil.");
     const list = await discoverable(account, me);
-    res.json({ ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me.zone)) });
+    res.json({ ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me)) });
   }),
 );
 
@@ -442,7 +501,7 @@ app.post(
       const back = await store.getSwipe(targetId, account.id);
       if (back && (back.kind === "like" || back.kind === "superlike")) {
         const created = await store.createMatch(account.id, targetId);
-        match = { id: created.id, profile: publicProfile(targetProfile, me.zone) };
+        match = { id: created.id, profile: publicProfile(targetProfile, me) };
       }
     }
     res.json({ ok: true, match });
@@ -465,7 +524,7 @@ app.post(
     }
     const profile = await store.getProfile(last.toAccountId);
     const me = await store.getProfile(account.id);
-    res.json({ ok: true, profile: profile ? publicProfile(profile, me?.zone) : null });
+    res.json({ ok: true, profile: profile ? publicProfile(profile, me) : null });
   }),
 );
 
@@ -484,7 +543,7 @@ app.get(
       if (blocked.has(like.fromAccountId)) continue;
       if (await store.getMatchBetween(account.id, like.fromAccountId)) continue;
       const p = await store.getProfile(like.fromAccountId);
-      if (p && !p.hidden) visible.push({ ...publicProfile(p, me.zone), superlike: like.kind === "superlike" });
+      if (p && !p.hidden) visible.push({ ...publicProfile(p, me), superlike: like.kind === "superlike" });
     }
     if (!isPremium(account)) {
       res.json({ ok: true, premium: false, count: visible.length, profiles: [] });
@@ -513,7 +572,7 @@ app.get(
       out.push({
         id: m.id,
         createdAt: m.createdAt,
-        profile: publicProfile(profile, me?.zone),
+        profile: publicProfile(profile, me),
         lastMessage: last ? { body: last.body, fromMe: last.fromAccountId === account.id, createdAt: last.createdAt } : null,
         unread,
       });

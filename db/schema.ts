@@ -1,7 +1,7 @@
 // Citas Cancún — esquema de base de datos (Drizzle ORM + Postgres/Neon).
 // Usuarios reales con correo + código, perfiles 18+ por zona de Cancún,
 // swipes, matches, mensajes, bloqueos/reportes y Premium.
-import { pgTable, serial, text, integer, boolean, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, integer, boolean, timestamp, uniqueIndex, doublePrecision } from "drizzle-orm/pg-core";
 
 // Cuenta real: se entra con correo + código de 6 dígitos (sin contraseña).
 export const accounts = pgTable("accounts", {
@@ -26,7 +26,7 @@ export const loginCodes = pgTable("login_codes", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// Perfil público (solo 18+; solo zona, nunca ubicación exacta).
+// Perfil público (solo 18+; zona y GPS opcional redondeado, nunca exacto).
 export const profiles = pgTable("profiles", {
   id: serial("id").primaryKey(),
   accountId: integer("account_id").references(() => accounts.id).notNull().unique(),
@@ -35,6 +35,8 @@ export const profiles = pgTable("profiles", {
   gender: text("gender").notNull(), // mujer | hombre | otro
   seeking: text("seeking").notNull(), // mujeres | hombres | todos
   zone: text("zone").notNull(), // zona de Cancún (ver ZONES en el servidor)
+  lat: doublePrecision("lat"), // GPS opcional redondeado a ~1 km; nunca exacto
+  lng: doublePrecision("lng"),
   intention: text("intention").notNull(), // relacion | salir | amistad
   bio: text("bio").default("").notNull(),
   interests: text("interests").default("[]").notNull(), // JSON: lista de textos

@@ -25,6 +25,8 @@ export type Profile = {
   gender: string; // mujer | hombre | otro
   seeking: string; // mujeres | hombres | todos
   zone: string;
+  lat: number | null; // GPS opcional, redondeado a ~1 km; nunca exacto
+  lng: number | null;
   intention: string; // relacion | salir | amistad
   bio: string;
   interests: string[];
@@ -354,7 +356,10 @@ const toProfile = (r: Row): Profile => {
   return {
     id: Number(r.id), accountId: Number(r.account_id), name: String(r.name),
     age: Number(r.age), gender: String(r.gender), seeking: String(r.seeking),
-    zone: String(r.zone), intention: String(r.intention), bio: String(r.bio ?? ""),
+    zone: String(r.zone),
+    lat: r.lat == null ? null : Number(r.lat),
+    lng: r.lng == null ? null : Number(r.lng),
+    intention: String(r.intention), bio: String(r.bio ?? ""),
     interests, photo: r.photo == null ? null : String(r.photo),
     hidden: Boolean(r.hidden), createdAt: iso(r.created_at) ?? now(),
     updatedAt: iso(r.updated_at) ?? now(),
@@ -458,14 +463,15 @@ class PgStore implements Store {
   async getProfile(accountId: number) { const r = await this.one("SELECT * FROM profiles WHERE account_id = $1", [accountId]); return r ? toProfile(r) : null; }
   async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt">) {
     const r = await this.one(
-      `INSERT INTO profiles (account_id, name, age, gender, seeking, zone, intention, bio, interests, photo, hidden)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      `INSERT INTO profiles (account_id, name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, hidden)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        ON CONFLICT (account_id) DO UPDATE SET name=EXCLUDED.name, age=EXCLUDED.age,
          gender=EXCLUDED.gender, seeking=EXCLUDED.seeking, zone=EXCLUDED.zone,
+         lat=EXCLUDED.lat, lng=EXCLUDED.lng,
          intention=EXCLUDED.intention, bio=EXCLUDED.bio, interests=EXCLUDED.interests,
          photo=EXCLUDED.photo, hidden=EXCLUDED.hidden, updated_at=now()
        RETURNING *`,
-      [accountId, p.name, p.age, p.gender, p.seeking, p.zone, p.intention, p.bio, JSON.stringify(p.interests), p.photo, p.hidden]);
+      [accountId, p.name, p.age, p.gender, p.seeking, p.zone, p.lat, p.lng, p.intention, p.bio, JSON.stringify(p.interests), p.photo, p.hidden]);
     return toProfile(r!);
   }
   async listProfiles() { return (await this.all("SELECT * FROM profiles ORDER BY id")).map(toProfile); }

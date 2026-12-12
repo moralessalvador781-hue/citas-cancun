@@ -44,7 +44,61 @@ function Avatar({ profile, big }: { profile: Profile; big?: boolean }) {
 function distanceText(p: Profile): string {
   if (p.distanceKm == null) return p.zoneLabel;
   if (p.distanceKm < 1) return `${p.zoneLabel} · muy cerca`;
-  return `${p.zoneLabel} · a ${p.distanceKm} km`;
+  return `${p.zoneLabel} · a ${Math.max(1, Math.round(p.distanceKm))} km`;
+}
+
+// Botón «Descargar la app»: dispara el prompt de instalación si el
+// navegador lo permite; si no, muestra las instrucciones cortas.
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: string }>;
+};
+function InstallButton({ small }: { small?: boolean }) {
+  const [promptEvent, setPromptEvent] = useState<InstallPromptEvent | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
+  const [installed, setInstalled] = useState(
+    () =>
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (window.navigator as { standalone?: boolean }).standalone === true,
+  );
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setPromptEvent(e as InstallPromptEvent);
+    };
+    const onInstalled = () => setInstalled(true);
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+  if (installed) return null;
+  async function install() {
+    if (promptEvent) {
+      await promptEvent.prompt();
+      const choice = await promptEvent.userChoice.catch(() => null);
+      if (choice?.outcome === "accepted") setInstalled(true);
+      setPromptEvent(null);
+    } else {
+      setShowHelp(!showHelp);
+    }
+  }
+  return (
+    <div>
+      <button className={small ? "ghost small-btn" : "primary"} onClick={install}>
+        📲 Descargar la app
+      </button>
+      {showHelp && (
+        <p className="muted small">
+          Android: menú ⋮ → Instalar app.
+          <br />
+          iPhone: Compartir → Agregar a pantalla de inicio.
+        </p>
+      )}
+    </div>
+  );
 }
 
 export default function App() {
@@ -101,7 +155,7 @@ export default function App() {
         state={state}
         initial={null}
         title="Crea tu perfil"
-        subtitle="Solo mayores de 18 años. Solo se muestra tu zona de Cancún, nunca tu ubicación exacta."
+        subtitle="Solo mayores de 18 años. Se muestra tu zona de Cancún y, si quieres, tu distancia por GPS redondeada. Nunca tu ubicación exacta."
         onSaved={(p) => setProfile(p)}
       />
     );
@@ -111,6 +165,7 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">💘 Citas Cancún</div>
+        <InstallButton small />
         {account.premium && <span className="premium-badge">{account.freeForever ? "Fundador" : "Premium"}</span>}
       </header>
       <main className="main">
@@ -246,6 +301,7 @@ function Login({
         <p className="muted small">
           Premium ${state.premiumPrice} MXN/mes: likes sin límite, ver quién te dio like y deshacer.
         </p>
+        <InstallButton />
       </div>
     </div>
   );
@@ -276,8 +332,37 @@ function ProfileForm({
   const [interests, setInterests] = useState<string[]>(initial?.interests ?? []);
   const [photo, setPhoto] = useState<string | null>(initial?.photo ?? null);
   const [hidden, setHidden] = useState(initial?.hidden ?? false);
+  const [hasGps, setHasGps] = useState(initial?.hasGps ?? false);
+  const [gps, setGps] = useState<{ lat: number; lng: number } | null | undefined>(undefined);
+  const [gpsMsg, setGpsMsg] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  function useMyLocation() {
+    setGpsMsg("");
+    if (!("geolocation" in navigator)) {
+      setGpsMsg("Tu navegador no permite ubicación. Sigue solo con tu zona.");
+      return;
+    }
+    setGpsMsg("Buscando tu ubicación…");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        // Se redondea a ~1 km antes de enviar; el servidor también redondea.
+        const lat = Math.round(pos.coords.latitude * 100) / 100;
+        const lng = Math.round(pos.coords.longitude * 100) / 100;
+        setGps({ lat, lng });
+        setHasGps(true);
+        setGpsMsg("Ubicación lista 📍 Se guarda redondeada a ~1 km. Guarda tu perfil para activarla.");
+      },
+      () => setGpsMsg("No se pudo obtener tu ubicación. Revisa el permiso o sigue solo con tu zona."),
+      { timeout: 10000 },
+    );
+  }
+  function removeLocation() {
+    setGps(null);
+    setHasGps(false);
+    setGpsMsg("GPS quitado. Guarda tu perfil y seguirás solo con tu zona.");
+  }
 
   function onPhotoFile(file: File | undefined) {
     if (!file) return;
@@ -305,6 +390,8 @@ function ProfileForm({
       const res = await api.saveProfile({
         name: name.trim(), age: Number(age), gender, seeking, zone,
         intention, bio: bio.trim(), interests, photo, hidden,
+        // Solo se manda si tocó el GPS; si no, el servidor conserva el guardado.
+        ...(gps === undefined ? {} : gps === null ? { lat: null, lng: null } : { lat: gps.lat, lng: gps.lng }),
       });
       onSaved(res.profile);
     } catch (e) {
@@ -357,6 +444,21 @@ function ProfileForm({
             {state.zones.map((z) => <option key={z.key} value={z.key}>{z.label}</option>)}
           </select>
         </label>
+        <div>
+          <p className="label">Mi ubicación (GPS, opcional)</p>
+          <p className="muted small">
+            {hasGps
+              ? "GPS activado: te ordenamos por distancia real en km. Se guarda redondeado a ~1 km, nunca tu ubicación exacta."
+              : "Con GPS ves a cuántos km está cada persona. Se guarda redondeado a ~1 km, nunca tu ubicación exacta."}
+          </p>
+          <div className="row-actions">
+            <button type="button" className="ghost small-btn" onClick={useMyLocation}>📍 Usar mi ubicación</button>
+            {hasGps && (
+              <button type="button" className="ghost small-btn" onClick={removeLocation}>Quitar mi ubicación</button>
+            )}
+          </div>
+          {gpsMsg && <p className="muted small">{gpsMsg}</p>}
+        </div>
         <label>Qué busco
           <select value={intention} onChange={(e) => setIntention(e.target.value)}>
             {Object.entries(INTENTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -606,7 +708,7 @@ function Nearby() {
   return (
     <section>
       <h2>📍 Cerca de ti</h2>
-      <p className="muted">Ordenado por distancia entre zonas de Cancún. Solo se muestra la zona, nunca la ubicación exacta.</p>
+      <p className="muted">Ordenado por distancia: por GPS si ambos lo activaron, si no, entre zonas de Cancún. Nunca se muestra la ubicación exacta.</p>
       {error && <p className="error">{error}</p>}
       {loading ? <p className="muted">Cargando…</p> : list.length === 0 ? (
         <div className="empty"><p>Aún no hay más perfiles cerca. Vuelve pronto 🌴</p></div>

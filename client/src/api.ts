@@ -51,6 +51,7 @@ export type Profile = {
   distanceKm: number | null;
   seeking?: string;
   hidden?: boolean;
+  hasGps?: boolean; // solo en mi perfil: si tengo GPS guardado
   superlike?: boolean;
 };
 export type MatchView = {

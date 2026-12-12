@@ -90,6 +90,44 @@ check("sin ubicación exacta en la respuesta", !JSON.stringify(deckA.data).inclu
 const nearby = await call("/api/nearby", { token: b.token });
 check("cerca de ti ordena por distancia", nearby.data.profiles.length >= 1);
 
+console.log("GPS opcional y PWA instalable");
+const gpsA = await call("/api/profile", {
+  method: "POST", token: a.token,
+  body: { name: "Ana", age: 28, gender: "mujer", seeking: "hombres", zone: "centro", intention: "salir", bio: "", interests: [], photo: null, lat: 21.1619, lng: -86.8515 },
+});
+check("Ana activa GPS (hasGps)", gpsA.data.profile.hasGps === true);
+check("sin coordenadas en la respuesta", !JSON.stringify(gpsA.data).includes("21.16"));
+await call("/api/profile", {
+  method: "POST", token: b.token,
+  body: { name: "Beto", age: 31, gender: "hombre", seeking: "mujeres", zone: "zona-hotelera", intention: "salir", bio: "", interests: [], photo: null, lat: 21.1701, lng: -86.8402 },
+});
+const deckGps = await call("/api/discover", { token: a.token });
+const betoGps = deckGps.data.profiles.find((p) => p.name === "Beto");
+check("distancia real por GPS (cerca, no por zona)", betoGps && betoGps.distanceKm < 3, `vino ${betoGps?.distanceKm}`);
+const keepGps = await call("/api/profile", {
+  method: "POST", token: a.token,
+  body: { name: "Ana", age: 28, gender: "mujer", seeking: "hombres", zone: "centro", intention: "salir", bio: "Hola", interests: [], photo: null },
+});
+check("guardar sin tocar GPS lo conserva", keepGps.data.profile.hasGps === true);
+const badGps = await call("/api/profile", {
+  method: "POST", token: a.token,
+  body: { name: "Ana", age: 28, gender: "mujer", seeking: "hombres", zone: "centro", intention: "salir", bio: "", interests: [], photo: null, lat: 999, lng: 0 },
+});
+check("GPS inválido rechazado", badGps.status === 400);
+await call("/api/profile", {
+  method: "POST", token: b.token,
+  body: { name: "Beto", age: 31, gender: "hombre", seeking: "mujeres", zone: "zona-hotelera", intention: "salir", bio: "", interests: [], photo: null, lat: null, lng: null },
+});
+const deckZone = await call("/api/discover", { token: a.token });
+const betoZone = deckZone.data.profiles.find((p) => p.name === "Beto");
+check("sin GPS de Beto vuelve distancia entre zonas", betoZone && betoZone.distanceKm > 5, `vino ${betoZone?.distanceKm}`);
+const manifest = await fetch(`${BASE}/manifest.webmanifest`).then((r) => r.json()).catch(() => ({}));
+check("manifest PWA Citas Cancún", manifest.name === "Citas Cancún" && manifest.display === "standalone" && manifest.icons?.length >= 2);
+const sw = await fetch(`${BASE}/sw.js`).then((r) => r.text()).catch(() => "");
+check("service worker servido", sw.includes("addEventListener"));
+const icon = await fetch(`${BASE}/icon-192.png`);
+check("icono 192 PNG servido", icon.status === 200 && (icon.headers.get("content-type") ?? "").includes("image/png"));
+
 console.log("Like mutuo → match → chat");
 const like1 = await call("/api/swipe", { method: "POST", token: a.token, body: { toAccountId: b.account.id, kind: "like" } });
 check("primer like sin match", like1.data.ok && like1.data.match === null);
