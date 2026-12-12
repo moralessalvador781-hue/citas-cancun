@@ -5,18 +5,54 @@ const EMAIL_KEY = "citas-cancun-email";
 const ADULT_KEY = "citas-cancun-adult";
 
 // La sesión se guarda en el teléfono: al abrir la app entra directo,
-// sin pedir correo ni código otra vez.
+// sin pedir correo ni código otra vez. Se guarda en localStorage Y en
+// cookie de respaldo: en iPhone el localStorage se pierde al cambiar
+// entre Safari y la app instalada (o lo borra el sistema), y la cookie
+// que pone el servidor (citas_token, HttpOnly) es la que de verdad
+// mantiene la sesión aunque todo lo demás se borre.
+function lsGet(key: string): string {
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+function lsSet(key: string, value: string): void {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch { /* la cookie de respaldo sigue valiendo */ }
+}
+function cookieGet(name: string): string {
+  const hit = document.cookie.split("; ").find((c) => c.startsWith(`${name}=`));
+  return hit ? decodeURIComponent(hit.slice(name.length + 1)) : "";
+}
+function cookieSet(name: string, value: string): void {
+  const secure = location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = value
+    ? `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${400 * 86400}; SameSite=Lax${secure}`
+    : `${name}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+}
+/** Lee de localStorage; si ahí se perdió, rescata de la cookie y lo repone. */
+function savedValue(key: string, cookie: string): string {
+  const fromLs = lsGet(key);
+  if (fromLs) return fromLs;
+  const fromCookie = cookieGet(cookie);
+  if (fromCookie) lsSet(key, fromCookie);
+  return fromCookie;
+}
+function saveValue(key: string, cookie: string, value: string): void {
+  lsSet(key, value);
+  cookieSet(cookie, value);
+}
+
 export function getEmail(): string {
-  return localStorage.getItem(EMAIL_KEY) ?? "";
+  return savedValue(EMAIL_KEY, "citas_email");
 }
 export function setEmail(email: string): void {
-  if (email) localStorage.setItem(EMAIL_KEY, email);
+  if (email) saveValue(EMAIL_KEY, "citas_email", email);
 }
 export function getAdultConfirmed(): boolean {
-  return localStorage.getItem(ADULT_KEY) === "1";
+  return savedValue(ADULT_KEY, "citas_adult") === "1";
 }
 export function setAdultConfirmed(): void {
-  localStorage.setItem(ADULT_KEY, "1");
+  saveValue(ADULT_KEY, "citas_adult", "1");
 }
 
 /** Error con status HTTP: 0 = sin conexión (servidor despertando). */
@@ -31,18 +67,16 @@ export class ApiError extends Error {
 }
 
 export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) ?? "";
+  return savedValue(TOKEN_KEY, "citas_token_js");
 }
 export function setToken(token: string): void {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  saveValue(TOKEN_KEY, "citas_token_js", token);
 }
 export function getPin(): string {
-  return localStorage.getItem(PIN_KEY) ?? "";
+  return lsGet(PIN_KEY);
 }
 export function setPin(pin: string): void {
-  if (pin) localStorage.setItem(PIN_KEY, pin);
-  else localStorage.removeItem(PIN_KEY);
+  lsSet(PIN_KEY, pin);
 }
 
 export type Zone = { key: string; label: string };

@@ -253,9 +253,35 @@ app.post(
 app.use(express.json({ limit: "4mb" })); // la foto de perfil viaja como data URI
 
 // --- Sesión ---
-async function requireAccount(req: express.Request, res: express.Response): Promise<Account | null> {
+// La sesión viaja en cookie puesta por el servidor (HttpOnly) además del
+// token que guarda el cliente: en iPhone el localStorage se pierde entre
+// Safari y la app instalada, y la cookie del servidor sí se queda.
+const SESSION_COOKIE = "citas_token";
+function requestToken(req: express.Request): string {
   const header = String(req.headers.authorization ?? "");
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (header.startsWith("Bearer ") && header.slice(7)) return header.slice(7);
+  const raw = String(req.headers.cookie ?? "");
+  for (const part of raw.split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (name === SESSION_COOKIE && rest.length) {
+      try { return decodeURIComponent(rest.join("=")); } catch { return rest.join("="); }
+    }
+  }
+  return "";
+}
+function setSessionCookie(req: express.Request, res: express.Response, token: string, days: number): void {
+  const https = req.secure || String(req.headers["x-forwarded-proto"] ?? "").includes("https");
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${days * 86400}; HttpOnly; SameSite=Lax${https ? "; Secure" : ""}`,
+  );
+}
+function clearSessionCookie(res: express.Response): void {
+  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+}
+
+async function requireAccount(req: express.Request, res: express.Response): Promise<Account | null> {
+  const token = requestToken(req);
   if (!token) {
     bad(res, 401, "Inicia sesión para continuar.");
     return null;
@@ -273,10 +299,16 @@ async function requireAccount(req: express.Request, res: express.Response): Prom
   if (daysLeft < 45) {
     const days = account.freeForever ? FOUNDER_SESSION_DAYS : SESSION_DAYS;
     await store.touchSession(hashToken(token), daysFromNow(days)).catch(() => undefined);
+    setSessionCookie(req, res, token, days); // la cookie también se renueva
   }
   if (account.banned) {
     bad(res, 403, "Tu cuenta fue suspendida por reportes de la comunidad.");
     return null;
+  }
+  // Quien entró con token guardado de antes recibe su cookie en la
+  // primera respuesta: de ahí en adelante la sesión vive en la cookie.
+  if (!String(req.headers.cookie ?? "").includes(`${SESSION_COOKIE}=`)) {
+    setSessionCookie(req, res, token, account.freeForever ? FOUNDER_SESSION_DAYS : SESSION_DAYS);
   }
   return account;
 }
@@ -379,6 +411,7 @@ app.post(
     const days = account.freeForever ? FOUNDER_SESSION_DAYS : SESSION_DAYS;
     // Sesión por aparato: entrar aquí no cierra la sesión de otro teléfono.
     await store.createSession(account.id, hashToken(token), daysFromNow(days));
+    setSessionCookie(req, res, token, days);
     const profile = await store.getProfile(account.id);
     res.json({ ok: true, token, account: accountView(account), profile: myProfileView(profile) });
   }),
@@ -389,9 +422,9 @@ app.post(
   wrap(async (req, res) => {
     const account = await requireAccount(req, res);
     if (!account) return;
-    const header = String(req.headers.authorization ?? "");
-    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    const token = requestToken(req);
     if (token) await store.deleteSession(hashToken(token)); // solo este aparato
+    clearSessionCookie(res);
     res.json({ ok: true });
   }),
 );

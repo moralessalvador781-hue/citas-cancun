@@ -21,7 +21,7 @@ export const MANIFEST = {
 };
 
 export const SERVICE_WORKER = `
-const CACHE = "citas-cancun-v2";
+const CACHE = "citas-cancun-v3";
 self.addEventListener("install", (e) => { self.skipWaiting(); });
 self.addEventListener("activate", (e) => {
   e.waitUntil(
@@ -61,6 +61,10 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   // La API siempre va a la red: nunca se guarda en caché.
   if (e.request.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  // La app (HTML/JS/CSS) NUNCA sale de caché: tras cada despliegue se
+  // carga la versión nueva. Solo iconos y manifest se guardan.
+  const cacheable = url.pathname.startsWith("/icon-") || url.pathname === "/manifest.webmanifest";
+  if (!cacheable) return; // red directa, sin pasar por el service worker
   e.respondWith(
     fetch(e.request)
       .then((res) => {
@@ -68,7 +72,7 @@ self.addEventListener("fetch", (e) => {
         caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
         return res;
       })
-      .catch(() => caches.match(e.request).then((hit) => hit || caches.match("/")))
+      .catch(() => caches.match(e.request))
   );
 });
 `;

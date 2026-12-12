@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, ApiError, getAdultConfirmed, getEmail, getPin, getToken,
-  setAdultConfirmed, setEmail, setPin, setToken,
+  setAdultConfirmed, setEmail as saveEmail, setPin, setToken,
   type Account, type ChatMessage, type MatchView, type Profile, type PublicState,
 } from "./api";
 
@@ -256,15 +256,25 @@ export default function App() {
     navigator.storage?.persist?.().catch(() => undefined);
     for (let attempt = 0; attempt < 8; attempt++) {
       try {
+        // Siempre se pregunta /api/me: aunque el localStorage se haya
+        // perdido (iPhone: Safari vs app instalada), la cookie que pone
+        // el servidor trae la sesión y entra directo, sin código.
         const [st, me] = await Promise.all([
           api.state(),
-          getToken() ? api.me() : Promise.resolve(null),
+          api.me().catch((e: unknown) => {
+            if (e instanceof ApiError && e.status === 401) return null;
+            throw e;
+          }),
         ]);
         setState(st);
         if (me) {
           setAccount(me.account);
           setProfile(me.profile);
-          setEmail(me.account.email);
+          saveEmail(me.account.email);
+        } else if (getToken()) {
+          // Había token guardado pero el servidor ya no lo reconoce:
+          // se limpia para no reintentarlo en cada apertura.
+          setToken("");
         }
         setLoading(false);
         return;
@@ -446,7 +456,7 @@ function Login({
     if (!adult) return setError("Confirma que tienes 18 años o más.");
     setBusy(true);
     try {
-      setEmail(email.trim());
+      saveEmail(email.trim());
       setAdultConfirmed();
       const res = await api.requestCode(email.trim());
       setMessage(res.message + (res.devCode ? ` (prueba local: ${res.devCode})` : ""));
@@ -464,7 +474,7 @@ function Login({
     try {
       const res = await api.verifyCode(email.trim(), code.trim());
       setToken(res.token);
-      setEmail(res.account.email);
+      saveEmail(res.account.email);
       navigator.storage?.persist?.().catch(() => undefined);
       onLogin(res.account, res.profile);
     } catch (e) {
@@ -495,7 +505,10 @@ function Login({
                 autoComplete="email"
                 placeholder="tucorreo@ejemplo.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (e.target.value.includes("@")) saveEmail(e.target.value.trim());
+                }}
               />
             </label>
             <label className="check">
