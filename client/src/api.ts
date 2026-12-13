@@ -79,10 +79,11 @@ export function setPin(pin: string): void {
   lsSet(PIN_KEY, pin);
 }
 
-export type Zone = { key: string; label: string };
+export type Zone = { key: string; label: string; city?: string };
 export type PublicState = {
   ok: boolean;
   zones: Zone[];
+  cities?: string[];
   premiumPrice: number;
   boostPrice: number;
   passportZones: Zone[];
@@ -108,6 +109,7 @@ export type Profile = {
   gender: string;
   zone: string;
   zoneLabel: string;
+  city?: string;
   intention: string;
   bio: string;
   interests: string[];

@@ -25,7 +25,7 @@ const REPORT_REASONS = [
   "Otro",
 ];
 const ICEBREAKERS = [
-  "¡Hola! ¿Qué es lo que más te gusta de Cancún?",
+  "¡Hola! ¿Qué es lo que más te gusta de vivir aquí?",
   "Hola, ¿cuál es tu plan perfecto de fin de semana?",
   "¡Hola! Vi que estamos cerca, ¿conoces un buen café por tu zona?",
 ];
@@ -376,7 +376,7 @@ export default function App() {
         state={state}
         initial={null}
         title="Crea tu perfil"
-        subtitle="Solo mayores de 18 años. Se muestra tu zona de Cancún y, si quieres, tu distancia por GPS redondeada. Nunca tu ubicación exacta."
+        subtitle="Solo mayores de 18 años. Elige tu lugar (Cancún, Playa del Carmen o Tulum) y tu zona; si quieres, se muestra tu distancia por GPS redondeada. Nunca tu ubicación exacta."
         onSaved={(p) => setProfile(p)}
       />
     );
@@ -490,7 +490,7 @@ function Login({
     <div className="center-screen">
       <div className="login-card">
         <h1>💘 Citas Cancún</h1>
-        <p className="tagline">Conoce gente cercana en Cancún: perfiles reales por zona, match y chat.</p>
+        <p className="tagline">Conoce gente cercana en Cancún, Playa del Carmen y Tulum: perfiles reales por zona, match y chat.</p>
         <p className="muted">
           {state.users > 0
             ? `Ya hay ${state.users} ${state.users === 1 ? "persona" : "personas"} con perfil.`
@@ -570,7 +570,17 @@ function ProfileForm({
   const [age, setAge] = useState(initial ? String(initial.age) : "");
   const [gender, setGender] = useState(initial?.gender ?? "mujer");
   const [seeking, setSeeking] = useState(initial?.seeking ?? "todos");
+  const cities = state.cities ?? ["Cancún", "Playa del Carmen", "Tulum"];
   const [zone, setZone] = useState(initial?.zone ?? state.zones[1]?.key ?? state.zones[0]?.key ?? "");
+  const [city, setCity] = useState(
+    initial?.city ?? state.zones.find((z) => z.key === (initial?.zone ?? ""))?.city ?? cities[0] ?? "Cancún",
+  );
+  const cityZones = state.zones.filter((z) => (z.city ?? "Cancún") === city);
+  function chooseCity(next: string) {
+    setCity(next);
+    const first = state.zones.find((z) => (z.city ?? "Cancún") === next);
+    if (first) setZone(first.key);
+  }
   const [intention, setIntention] = useState(initial?.intention ?? "salir");
   const [bio, setBio] = useState(initial?.bio ?? "");
   const [interests, setInterests] = useState<string[]>(initial?.interests ?? []);
@@ -683,11 +693,18 @@ function ProfileForm({
             </select>
           </label>
         </div>
-        <label>Mi zona en Cancún
-          <select value={zone} onChange={(e) => setZone(e.target.value)}>
-            {state.zones.map((z) => <option key={z.key} value={z.key}>{z.label}</option>)}
-          </select>
-        </label>
+        <div className="grid2">
+          <label>Mi lugar
+            <select value={city} onChange={(e) => chooseCity(e.target.value)}>
+              {cities.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          <label>Mi zona
+            <select value={zone} onChange={(e) => setZone(e.target.value)}>
+              {cityZones.map((z) => <option key={z.key} value={z.key}>{z.label}</option>)}
+            </select>
+          </label>
+        </div>
         <div>
           <p className="label">Mi ubicación (GPS, opcional)</p>
           <p className="muted small">
@@ -818,8 +835,8 @@ function ProfileCard({ profile }: { profile: Profile }) {
 }
 
 
-// Pasaporte por zonas (Premium): deslizar en Centro, Zona Hotelera,
-// Puerto Cancún, Playa del Carmen o Tulum antes de ir.
+// Pasaporte (Premium): deslizar en otro lugar (Cancún, Playa del
+// Carmen o Tulum, completo o por zona) antes de ir.
 function PassportBar({
   state, account, profile, onProfile, onChanged,
 }: {
@@ -1053,11 +1070,13 @@ function Discover({
         <div className="filters">
           <label>Distancia máxima
             <select value={maxKm} onChange={(e) => setMaxKm(Number(e.target.value))}>
-              <option value={0}>Todo Cancún</option>
+              <option value={0}>Todos los lugares</option>
               <option value={3}>3 km</option>
               <option value={5}>5 km</option>
               <option value={10}>10 km</option>
               <option value={20}>20 km</option>
+              <option value={80}>80 km (Playa del Carmen)</option>
+              <option value={150}>150 km (Tulum)</option>
             </select>
           </label>
           <div className="grid2">
@@ -1102,7 +1121,7 @@ function Discover({
         <div className="empty">
           <p>🌴 Ya viste a todas las personas cercanas por ahora.</p>
           <p className="muted">
-            Citas Cancún apenas está empezando: comparte la app con tus amistades de Cancún
+            Citas Cancún apenas está empezando: comparte la app con tus amistades de Cancún, Playa del Carmen y Tulum
             y vuelve pronto, cada día entra gente nueva.
           </p>
           <button className="ghost" onClick={load}>Actualizar</button>
@@ -1143,7 +1162,7 @@ function Nearby() {
   return (
     <section>
       <h2>📍 Cerca de ti</h2>
-      <p className="muted">Ordenado por distancia: por GPS si ambos lo activaron, si no, entre zonas de Cancún. Nunca se muestra la ubicación exacta.</p>
+      <p className="muted">Ordenado por distancia: por GPS si ambos lo activaron, si no, entre zonas de Cancún, Playa del Carmen y Tulum. Nunca se muestra la ubicación exacta.</p>
       {error && <p className="error">{error}</p>}
       {loading ? <p className="muted">Cargando…</p> : list.length === 0 ? (
         <div className="empty"><p>Aún no hay más perfiles cerca. Vuelve pronto 🌴</p></div>
@@ -1318,7 +1337,7 @@ function Chat({ match, onBack }: { match: MatchView; onBack: () => void }) {
                 <button key={idea} className="chip" onClick={() => send(idea)}>{idea}</button>
               ))}
             </div>
-            <p className="muted small">💡 Ideas de cita en Cancún: café en el centro, atardecer en Playa Delfines, tacos en el Mercado 28.</p>
+            <p className="muted small">💡 Ideas de cita: café en el centro, atardecer en la playa, tacos en el mercado.</p>
           </div>
         )}
         {messages.map((m) => (

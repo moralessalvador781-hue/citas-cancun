@@ -5,7 +5,7 @@
 export const MANIFEST = {
   name: "Citas Cancún",
   short_name: "Citas Cancún",
-  description: "Conoce gente cercana en Cancún. Perfiles reales por zona, match y chat. Solo para mayores de 18 años.",
+  description: "Conoce gente cercana en Cancún, Playa del Carmen y Tulum. Perfiles reales por zona, match y chat. Solo para mayores de 18 años.",
   lang: "es",
   start_url: "/",
   scope: "/",
@@ -21,7 +21,7 @@ export const MANIFEST = {
 };
 
 export const SERVICE_WORKER = `
-const CACHE = "citas-cancun-v3";
+const CACHE = "citas-cancun-v4";
 self.addEventListener("install", (e) => { self.skipWaiting(); });
 self.addEventListener("activate", (e) => {
   e.waitUntil(

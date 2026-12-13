@@ -1,6 +1,6 @@
 // Citas Cancún — servidor Express (versión pública y real).
 // Registro real con correo + código de 6 dígitos, perfiles 18+ por zona
-// de Cancún y GPS opcional redondeado a ~1 km (nunca ubicación exacta),
+// de Cancún, Playa del Carmen y Tulum (orden 2026-12-13) y GPS opcional redondeado a ~1 km (nunca ubicación exacta),
 // deslizar por distancia real o entre zonas,
 // like/superlike, match mutuo, chat entre usuarios reales, filtros,
 // cerca de ti, quién te dio like, reportar/bloquear y Premium
@@ -35,36 +35,77 @@ const BOOST_MINUTES = 30;
 const SUPERLIKE_MESSAGE_MAX = 140;
 const MAX_PHOTO_CHARS = 2_000_000; // data URI ~1.5 MB
 
-// Zonas de Cancún con coordenadas aproximadas del centro de la zona,
-// solo para ordenar por distancia. El GPS es opcional y se guarda
-// redondeado a ~1 km (2 decimales): nunca la ubicación exacta de nadie.
-export const ZONES: Record<string, { label: string; lat: number; lng: number }> = {
-  "zona-hotelera": { label: "Zona Hotelera", lat: 21.132, lng: -86.752 },
-  centro: { label: "Centro", lat: 21.161, lng: -86.851 },
-  "puerto-juarez": { label: "Puerto Juárez", lat: 21.201, lng: -86.807 },
-  huayacan: { label: "Huayacán", lat: 21.095, lng: -86.842 },
-  "las-americas": { label: "Las Américas", lat: 21.178, lng: -86.885 },
-  "villas-del-mar": { label: "Villas del Mar", lat: 21.205, lng: -86.868 },
-  "cielo-nuevo": { label: "Cielo Nuevo", lat: 21.215, lng: -86.892 },
-  "tierra-maya": { label: "Tierra Maya", lat: 21.19, lng: -86.893 },
-  "region-233": { label: "Región 233", lat: 21.152, lng: -86.9 },
-  "santa-fe": { label: "Santa Fe", lat: 21.118, lng: -86.868 },
-  poligono: { label: "Polígono Sur", lat: 21.105, lng: -86.875 },
-  "puerto-cancun": { label: "Puerto Cancún", lat: 21.174, lng: -86.805 },
-  "alfredo-bonfil": { label: "Alfredo V. Bonfil", lat: 21.088, lng: -86.815 },
-  "playa-mujeres": { label: "Costa Mujeres", lat: 21.245, lng: -86.815 },
-  "playa-del-carmen": { label: "Playa del Carmen", lat: 20.629, lng: -87.073 },
-  tulum: { label: "Tulum", lat: 20.211, lng: -87.429 },
+// Lugares de la app (orden de Salvador 2026-12-13): Cancún, Playa del
+// Carmen y Tulum, cada uno con sus zonas. Coordenadas aproximadas del
+// centro de la zona, solo para ordenar por distancia. El GPS es opcional
+// y se guarda redondeado a ~1 km (2 decimales): nunca la ubicación exacta.
+export const CITIES = ["Cancún", "Playa del Carmen", "Tulum"] as const;
+export const ZONES: Record<string, { label: string; city: string; lat: number; lng: number }> = {
+  "zona-hotelera": { label: "Zona Hotelera", city: "Cancún", lat: 21.132, lng: -86.752 },
+  centro: { label: "Centro", city: "Cancún", lat: 21.161, lng: -86.851 },
+  "puerto-juarez": { label: "Puerto Juárez", city: "Cancún", lat: 21.201, lng: -86.807 },
+  huayacan: { label: "Huayacán", city: "Cancún", lat: 21.095, lng: -86.842 },
+  "las-americas": { label: "Las Américas", city: "Cancún", lat: 21.178, lng: -86.885 },
+  "villas-del-mar": { label: "Villas del Mar", city: "Cancún", lat: 21.205, lng: -86.868 },
+  "cielo-nuevo": { label: "Cielo Nuevo", city: "Cancún", lat: 21.215, lng: -86.892 },
+  "tierra-maya": { label: "Tierra Maya", city: "Cancún", lat: 21.19, lng: -86.893 },
+  "region-233": { label: "Región 233", city: "Cancún", lat: 21.152, lng: -86.9 },
+  "santa-fe": { label: "Santa Fe", city: "Cancún", lat: 21.118, lng: -86.868 },
+  poligono: { label: "Polígono Sur", city: "Cancún", lat: 21.105, lng: -86.875 },
+  "puerto-cancun": { label: "Puerto Cancún", city: "Cancún", lat: 21.174, lng: -86.805 },
+  "alfredo-bonfil": { label: "Alfredo V. Bonfil", city: "Cancún", lat: 21.088, lng: -86.815 },
+  "playa-mujeres": { label: "Costa Mujeres", city: "Cancún", lat: 21.245, lng: -86.815 },
+  // Playa del Carmen (la clave «playa-del-carmen» ya existía: se conserva
+  // para los perfiles guardados y vale como su centro).
+  "playa-del-carmen": { label: "Centro / Quinta Avenida", city: "Playa del Carmen", lat: 20.63, lng: -87.074 },
+  "playa-playacar": { label: "Playacar", city: "Playa del Carmen", lat: 20.615, lng: -87.078 },
+  "playa-colosio": { label: "Colosio", city: "Playa del Carmen", lat: 20.653, lng: -87.068 },
+  "playa-villas-del-sol": { label: "Villas del Sol", city: "Playa del Carmen", lat: 20.664, lng: -87.094 },
+  // Tulum (la clave «tulum» ya existía: se conserva como su centro).
+  tulum: { label: "Centro", city: "Tulum", lat: 20.211, lng: -87.429 },
+  "tulum-aldea-zama": { label: "Aldea Zamá", city: "Tulum", lat: 20.199, lng: -87.462 },
+  "tulum-la-veleta": { label: "La Veleta", city: "Tulum", lat: 20.204, lng: -87.455 },
+  "tulum-zona-hotelera": { label: "Zona Hotelera", city: "Tulum", lat: 20.17, lng: -87.45 },
 };
 
-// Pasaporte por zonas (Premium): deslizar en otra zona antes de ir.
+/** Etiqueta completa de una zona: «Playa del Carmen · Playacar». */
+export function zoneLabel(zone: string): string {
+  const z = ZONES[zone];
+  if (!z) return zone;
+  return z.city === "Cancún" ? `${z.label}, Cancún` : `${z.city} · ${z.label}`;
+}
+
+// Pasaporte (Premium): deslizar en otro lugar o zona antes de ir.
+// Las claves «ciudad-*» abarcan todo el lugar; las demás, una zona.
 export const PASSPORT_ZONES: Record<string, string> = {
+  "ciudad-cancun": "Todo Cancún",
   centro: "Centro Cancún",
-  "zona-hotelera": "Zona Hotelera",
+  "zona-hotelera": "Zona Hotelera Cancún",
   "puerto-cancun": "Puerto Cancún",
-  "playa-del-carmen": "Playa del Carmen",
-  tulum: "Tulum",
+  "ciudad-playa-del-carmen": "Todo Playa del Carmen",
+  "playa-del-carmen": "Playa del Carmen · Centro / Quinta Avenida",
+  "playa-playacar": "Playa del Carmen · Playacar",
+  "playa-colosio": "Playa del Carmen · Colosio",
+  "playa-villas-del-sol": "Playa del Carmen · Villas del Sol",
+  "ciudad-tulum": "Todo Tulum",
+  tulum: "Tulum · Centro",
+  "tulum-aldea-zama": "Tulum · Aldea Zamá",
+  "tulum-la-veleta": "Tulum · La Veleta",
+  "tulum-zona-hotelera": "Tulum · Zona Hotelera",
 };
+
+const PASSPORT_CITY: Record<string, string> = {
+  "ciudad-cancun": "Cancún",
+  "ciudad-playa-del-carmen": "Playa del Carmen",
+  "ciudad-tulum": "Tulum",
+};
+
+/** ¿El perfil cae en el lugar/zona del pasaporte elegido? */
+function inPassport(profileZone: string, passport: string): boolean {
+  const city = PASSPORT_CITY[passport];
+  if (city) return ZONES[profileZone]?.city === city;
+  return profileZone === passport;
+}
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const rad = (d: number) => (d * Math.PI) / 180;
@@ -363,7 +404,8 @@ function publicProfile(p: Profile, from?: Profile | null, extra?: { superlikeMes
     age: p.age,
     gender: p.gender,
     zone: p.zone,
-    zoneLabel: ZONES[p.zone]?.label ?? p.zone,
+    zoneLabel: zoneLabel(p.zone),
+    city: ZONES[p.zone]?.city ?? "Cancún",
     intention: p.intention,
     bio: p.bio,
     interests: p.interests,
@@ -403,7 +445,8 @@ app.get(
     res.json({
       ok: true,
       app: "Citas Cancún",
-      zones: Object.entries(ZONES).map(([key, z]) => ({ key, label: z.label })),
+      zones: Object.entries(ZONES).map(([key, z]) => ({ key, label: z.label, city: z.city })),
+      cities: [...CITIES],
       premiumPrice: settings.premiumPrice,
       boostPrice: settings.boostPrice,
       passportZones: Object.entries(PASSPORT_ZONES).map(([key, label]) => ({ key, label })),
@@ -539,7 +582,7 @@ app.post(
     if (age > 99) return bad(res, 400, "Edad no válida.");
     if (!["mujer", "hombre", "otro"].includes(gender)) return bad(res, 400, "Elige cómo te identificas.");
     if (!["mujeres", "hombres", "todos"].includes(seeking)) return bad(res, 400, "Elige a quién buscas.");
-    if (!ZONES[zone]) return bad(res, 400, "Elige tu zona de Cancún.");
+    if (!ZONES[zone]) return bad(res, 400, "Elige tu lugar y tu zona (Cancún, Playa del Carmen o Tulum).");
     if (!["relacion", "salir", "amistad"].includes(intention)) return bad(res, 400, "Elige qué buscas.");
     if (photo) {
       if (!/^data:image\/(jpeg|png|webp);base64,/.test(photo)) return bad(res, 400, "La foto debe ser JPG, PNG o WebP.");
@@ -582,7 +625,7 @@ async function discoverable(account: Account, me: Profile): Promise<Profile[]> {
     if (!wantsGender(p.seeking, me.gender)) continue;
     // Incógnito: solo aparece a quien ya le dio like.
     if (p.incognito && !likedMe.has(p.accountId)) continue;
-    if (passport && p.zone !== passport) continue;
+    if (passport && !inPassport(p.zone, passport)) continue;
     const other = await store.getAccountById(p.accountId);
     if (!other || other.banned) continue;
     out.push(p);

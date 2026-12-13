@@ -49,6 +49,14 @@ check("state ok", state.data.ok === true);
 check("Premium $79 por defecto", state.data.premiumPrice === 79, `vino ${state.data.premiumPrice}`);
 check("concepto citas", state.data.concept === "citas");
 check("zonas de Cancún", Array.isArray(state.data.zones) && state.data.zones.length >= 10);
+check("lugares: Cancún, Playa del Carmen y Tulum",
+  JSON.stringify(state.data.cities) === JSON.stringify(["Cancún", "Playa del Carmen", "Tulum"]));
+check("zonas de Playa del Carmen",
+  ["playa-del-carmen", "playa-playacar", "playa-colosio", "playa-villas-del-sol"]
+    .every((k) => state.data.zones.some((z) => z.key === k && z.city === "Playa del Carmen")));
+check("zonas de Tulum",
+  ["tulum", "tulum-aldea-zama", "tulum-la-veleta", "tulum-zona-hotelera"]
+    .every((k) => state.data.zones.some((z) => z.key === k && z.city === "Tulum")));
 
 console.log("Registro con correo + código");
 const a = await register(ana);
@@ -82,7 +90,7 @@ const profA = await call("/api/profile", {
   method: "POST", token: a.token,
   body: { name: "Ana", age: 28, gender: "mujer", seeking: "hombres", zone: "centro", intention: "salir", bio: "Me gusta la playa", interests: ["Playa", "Café"], photo: null },
 });
-check("perfil de Ana guardado", profA.data.ok === true && profA.data.profile.zoneLabel === "Centro");
+check("perfil de Ana guardado", profA.data.ok === true && profA.data.profile.zoneLabel === "Centro, Cancún");
 await call("/api/profile", {
   method: "POST", token: b.token,
   body: { name: "Beto", age: 31, gender: "hombre", seeking: "mujeres", zone: "zona-hotelera", intention: "salir", bio: "", interests: [], photo: null },
@@ -256,6 +264,16 @@ check("pasaporte a Tulum guardado", passportOk.data.ok === true && passportOk.da
 const deckTulum = await call("/api/discover", { token: d.token });
 check("en Tulum solo ve gente de Tulum",
   deckTulum.data.profiles.length >= 1 && deckTulum.data.profiles.every((p) => p.zone === "tulum"));
+const h = await register(`hugo.${stamp}@prueba.mx`);
+const profH = await call("/api/profile", { method: "POST", token: h.token, body: { name: "Hugo", age: 33, gender: "hombre", seeking: "mujeres", zone: "playa-playacar", intention: "salir", bio: "", interests: [], photo: null } });
+check("perfil en Playacar con etiqueta de Playa del Carmen",
+  profH.data.ok === true && profH.data.profile.city === "Playa del Carmen" &&
+  profH.data.profile.zoneLabel === "Playa del Carmen · Playacar");
+await call("/api/profile/explore-zone", { method: "POST", token: d.token, body: { zone: "ciudad-playa-del-carmen" } });
+const deckPlaya = await call("/api/discover", { token: d.token });
+check("pasaporte Todo Playa del Carmen ve gente de Playa",
+  deckPlaya.data.profiles.some((p) => p.name === "Hugo") &&
+  deckPlaya.data.profiles.every((p) => p.city === "Playa del Carmen"));
 await call("/api/profile/explore-zone", { method: "POST", token: d.token, body: { zone: null } });
 const incognitoOn = await call("/api/profile/incognito", { method: "POST", token: f.token, body: { enabled: true } });
 check("incógnito se activa con Premium", incognitoOn.data.incognito === true);
