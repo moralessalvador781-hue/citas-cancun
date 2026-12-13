@@ -145,7 +145,6 @@ export const settings = pgTable("settings", {
   boostPrice: integer("boost_price").default(29).notNull(),
   stripeLinkBoost: text("stripe_link_boost"),
   clabe: text("clabe"),
-  whatsapp: text("whatsapp"),
   saleMode: boolean("sale_mode").default(false).notNull(),
   creatorPinHash: text("creator_pin_hash"),
   vapidPublicKey: text("vapid_public_key"), // avisos push, se generan solas

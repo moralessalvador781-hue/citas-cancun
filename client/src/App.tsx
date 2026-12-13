@@ -1478,10 +1478,6 @@ function MyProfile({
       >
         Cerrar sesión
       </button>
-      <p className="muted small">
-        Dudas o ayuda: WhatsApp{" "}
-        <a href={`https://wa.me/52${state.whatsapp}`} target="_blank" rel="noreferrer">{state.whatsapp}</a>
-      </p>
     </section>
   );
 }

@@ -91,7 +91,6 @@ export type PublicState = {
   clabe: string | null;
   concept: string;
   stripeLinkPremium: string | null;
-  whatsapp: string;
   hasPin: boolean;
   users: number;
 };

@@ -20,7 +20,6 @@ import { pollSpeiNotices } from "./gmail.js";
 import { MANIFEST, SERVICE_WORKER, ICON_192_PNG_BASE64, ICON_512_PNG_BASE64 } from "./pwa.js";
 import { generateVapidKeys, sendPush, type VapidKeys } from "./push.js";
 
-export const WHATSAPP = "9981838125";
 export const DEFAULT_PREMIUM_PRICE = 79; // MXN/mes (orden de Salvador 2026-12-12)
 export const PREMIUM_DAYS = 30;
 const SESSION_DAYS = 90;
@@ -454,7 +453,6 @@ app.get(
       clabe: settings.saleMode ? settings.clabe : null,
       concept: "citas",
       stripeLinkPremium: settings.saleMode ? settings.stripeLinkPremium : null,
-      whatsapp: settings.whatsapp ?? WHATSAPP,
       hasPin: Boolean(settings.creatorPinHash),
       users: await store.countProfiles(),
     });
@@ -1147,7 +1145,7 @@ app.post(
     if (Number.isInteger(Number(body.boostPrice)) && Number(body.boostPrice) >= 1 && Number(body.boostPrice) <= 10000) {
       patch.boostPrice = Number(body.boostPrice);
     }
-    for (const field of ["stripeLinkPremium", "stripeLinkBoost", "clabe", "whatsapp"] as const) {
+    for (const field of ["stripeLinkPremium", "stripeLinkBoost", "clabe"] as const) {
       if (typeof body[field] === "string") patch[field] = (body[field] as string).trim() || null;
     }
     if (typeof body.saleMode === "boolean") patch.saleMode = body.saleMode;

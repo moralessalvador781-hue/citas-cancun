@@ -94,7 +94,6 @@ export type Settings = {
   boostPrice: number;
   stripeLinkBoost: string | null;
   clabe: string | null;
-  whatsapp: string | null;
   saleMode: boolean;
   creatorPinHash: string | null;
   vapidPublicKey: string | null; // llaves VAPID de avisos push (se generan solas)
@@ -217,7 +216,7 @@ class MemoryStore implements Store {
   private notices: BankNotice[] = [];
   private settings: Settings = {
     id: 1, premiumPrice: 79, stripeLinkPremium: null, boostPrice: 29, stripeLinkBoost: null, clabe: null,
-    whatsapp: null, saleMode: false, creatorPinHash: null,
+    saleMode: false, creatorPinHash: null,
     vapidPublicKey: null, vapidPrivateKey: null, updatedAt: now(),
   };
   private sessions: { accountId: number; tokenHash: string; expiresAt: string }[] = [];
@@ -470,7 +469,6 @@ const toSettings = (r: Row): Settings => ({
   boostPrice: r.boost_price == null ? 29 : Number(r.boost_price),
   stripeLinkBoost: r.stripe_link_boost == null ? null : String(r.stripe_link_boost),
   clabe: r.clabe == null ? null : String(r.clabe),
-  whatsapp: r.whatsapp == null ? null : String(r.whatsapp),
   saleMode: Boolean(r.sale_mode),
   creatorPinHash: r.creator_pin_hash == null ? null : String(r.creator_pin_hash),
   vapidPublicKey: r.vapid_public_key == null ? null : String(r.vapid_public_key),
@@ -719,11 +717,11 @@ class PgStore implements Store {
     const current = await this.getSettings();
     const next = { ...current, ...patch };
     const r = await this.one(
-      `UPDATE settings SET premium_price=$2, stripe_link_premium=$3, clabe=$4, whatsapp=$5,
-         sale_mode=$6, creator_pin_hash=$7, vapid_public_key=$8, vapid_private_key=$9,
-         boost_price=$10, stripe_link_boost=$11,
+      `UPDATE settings SET premium_price=$2, stripe_link_premium=$3, clabe=$4,
+         sale_mode=$5, creator_pin_hash=$6, vapid_public_key=$7, vapid_private_key=$8,
+         boost_price=$9, stripe_link_boost=$10,
          updated_at=now() WHERE id=$1 RETURNING *`,
-      [current.id, next.premiumPrice, next.stripeLinkPremium, next.clabe, next.whatsapp,
+      [current.id, next.premiumPrice, next.stripeLinkPremium, next.clabe,
        next.saleMode, next.creatorPinHash, next.vapidPublicKey, next.vapidPrivateKey,
        next.boostPrice, next.stripeLinkBoost]);
     return toSettings(r!);
