@@ -30,6 +30,9 @@ const LOGIN_CODE_MAX_ATTEMPTS = 5;
 const FREE_DAILY_SWIPES = 15; // gratis: 15 swipes al día (orden de Salvador 2026-12-12)
 const FREE_DAILY_SUPERLIKES = 1;
 const PREMIUM_DAILY_SUPERLIKES = 5;
+export const DEFAULT_BOOST_PRICE = 29; // MXN por Boost suelto (30 min destacado)
+const BOOST_MINUTES = 30;
+const SUPERLIKE_MESSAGE_MAX = 140;
 const MAX_PHOTO_CHARS = 2_000_000; // data URI ~1.5 MB
 
 // Zonas de Cancún con coordenadas aproximadas del centro de la zona,
@@ -50,6 +53,17 @@ export const ZONES: Record<string, { label: string; lat: number; lng: number }> 
   "puerto-cancun": { label: "Puerto Cancún", lat: 21.174, lng: -86.805 },
   "alfredo-bonfil": { label: "Alfredo V. Bonfil", lat: 21.088, lng: -86.815 },
   "playa-mujeres": { label: "Costa Mujeres", lat: 21.245, lng: -86.815 },
+  "playa-del-carmen": { label: "Playa del Carmen", lat: 20.629, lng: -87.073 },
+  tulum: { label: "Tulum", lat: 20.211, lng: -87.429 },
+};
+
+// Pasaporte por zonas (Premium): deslizar en otra zona antes de ir.
+export const PASSPORT_ZONES: Record<string, string> = {
+  centro: "Centro Cancún",
+  "zona-hotelera": "Zona Hotelera",
+  "puerto-cancun": "Puerto Cancún",
+  "playa-del-carmen": "Playa del Carmen",
+  tulum: "Tulum",
 };
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -161,6 +175,7 @@ async function effectiveSettings() {
     // Pago con tarjeta como las demás apps: enlace Stripe de $79 ya creado;
     // el panel del fundador puede cambiarlo.
     stripeLinkPremium: s.stripeLinkPremium || "https://buy.stripe.com/dRm9AS3Hj2pZbnJd1y5Ne0b",
+    stripeLinkBoost: s.stripeLinkBoost || process.env.STRIPE_LINK_BOOST || null,
     // La venta queda encendida desde el primer día si nunca se configuró
     // (la CLABE sale del entorno); el enlace Stripe se pega en el panel.
     saleMode: s.saleMode || neverConfigured,
@@ -179,6 +194,28 @@ async function activatePremium(accountId: number): Promise<string> {
   return until;
 }
 
+/** Destaca el perfil 30 minutos (suma si ya estaba destacado). */
+async function activateBoost(accountId: number): Promise<string> {
+  const profile = await store.getProfile(accountId);
+  const base =
+    profile?.boostUntil && new Date(profile.boostUntil).getTime() > Date.now()
+      ? new Date(profile.boostUntil).getTime()
+      : Date.now();
+  const until = new Date(base + BOOST_MINUTES * 60 * 1000).toISOString();
+  await store.patchProfileExtras(accountId, { boostUntil: until });
+  return until;
+}
+
+const boostActive = (p: Profile | null) =>
+  Boolean(p?.boostUntil && new Date(p.boostUntil).getTime() > Date.now());
+
+/** Premium: 1 Boost gratis cada 30 días. */
+function freeBoostAvailable(account: Account, profile: Profile | null): boolean {
+  if (!isPremium(account)) return false;
+  if (!profile?.boostFreeUsedAt) return true;
+  return Date.now() - new Date(profile.boostFreeUsedAt).getTime() >= 30 * 24 * 3600 * 1000;
+}
+
 async function confirmPayment(paymentId: number, method: string): Promise<boolean> {
   const payments = await store.listPayments("pending");
   const payment = payments.find((p) => p.id === paymentId);
@@ -187,6 +224,12 @@ async function confirmPayment(paymentId: number, method: string): Promise<boolea
     ? await store.getAccountById(payment.accountId)
     : await store.getOrCreateAccount(payment.email);
   if (!account) return false;
+  if (payment.kind === "boost") {
+    await activateBoost(account.id);
+    await store.updatePayment(payment.id, { status: "confirmed", method });
+    console.log(`[pagos] Boost activado: ${payment.email} $${payment.amount} (${method})`);
+    return true;
+  }
   await activatePremium(account.id);
   await store.updatePayment(payment.id, { status: "confirmed", method });
   await sendPremiumEmail(payment.email, payment.amount);
@@ -239,7 +282,7 @@ app.post(
       const email = normEmail(obj.customer_email ?? obj.customer_details?.email ?? "");
       const amountMxn = Math.round(cents / 100);
       const settings = await effectiveSettings();
-      if (isValidEmail(email) && amountMxn === settings.premiumPrice) {
+      if (isValidEmail(email) && (amountMxn === settings.premiumPrice || amountMxn === settings.boostPrice)) {
         const pending = (await store.listPaymentsByEmail(email)).filter(
           (p) => p.status === "pending" && p.amount === amountMxn,
         );
@@ -313,7 +356,7 @@ async function requireAccount(req: express.Request, res: express.Response): Prom
   return account;
 }
 
-function publicProfile(p: Profile, from?: Profile | null) {
+function publicProfile(p: Profile, from?: Profile | null, extra?: { superlikeMessage?: string }) {
   return {
     accountId: p.accountId,
     name: p.name,
@@ -327,12 +370,19 @@ function publicProfile(p: Profile, from?: Profile | null) {
     photo: p.photo,
     // Solo la distancia: las coordenadas de nadie salen del servidor.
     distanceKm: from ? profileDistanceKm(from, p) : null,
+    boosted: boostActive(p),
+    // Frase que esta persona te dejó con su Super Like (si te dio uno).
+    superlikeMessage: extra?.superlikeMessage || undefined,
   };
 }
 
 function myProfileView(p: Profile | null) {
   if (!p) return null;
-  return { ...publicProfile(p), seeking: p.seeking, hidden: p.hidden, hasGps: p.lat != null && p.lng != null };
+  return {
+    ...publicProfile(p), seeking: p.seeking, hidden: p.hidden,
+    hasGps: p.lat != null && p.lng != null,
+    incognito: p.incognito, exploreZone: p.exploreZone, boostUntil: p.boostUntil,
+  };
 }
 
 function accountView(a: Account) {
@@ -355,6 +405,8 @@ app.get(
       app: "Citas Cancún",
       zones: Object.entries(ZONES).map(([key, z]) => ({ key, label: z.label })),
       premiumPrice: settings.premiumPrice,
+      boostPrice: settings.boostPrice,
+      passportZones: Object.entries(PASSPORT_ZONES).map(([key, label]) => ({ key, label })),
       saleMode: settings.saleMode,
       clabe: settings.saleMode ? settings.clabe : null,
       concept: "citas",
@@ -437,6 +489,8 @@ app.get(
     const profile = await store.getProfile(account.id);
     res.json({
       ok: true, account: accountView(account), profile: myProfileView(profile),
+      boostUntil: profile?.boostUntil ?? null,
+      freeBoostAvailable: freeBoostAvailable(account, profile),
       ...(await swipeAllowance(account)),
     });
   }),
@@ -514,18 +568,32 @@ async function discoverable(account: Account, me: Profile): Promise<Profile[]> {
     store.listBlocksTo(account.id),
   ]);
   const swiped = new Set(mySwipes.map((s) => s.toAccountId));
+  // Incógnito: esa persona solo aparece a quien ella ya dio like.
+  const likedMe = new Set((await store.listLikesTo(account.id)).map((x) => x.fromAccountId));
   const blocked = new Set([...blockedByMe, ...blockedMe]);
+  // Pasaporte: con zona elegida (Premium) la cola es solo de esa zona.
+  const passport = isPremium(account) && me.exploreZone && PASSPORT_ZONES[me.exploreZone]
+    ? me.exploreZone : null;
   const out: Profile[] = [];
   for (const p of profiles) {
     if (p.accountId === account.id || p.hidden) continue;
     if (swiped.has(p.accountId) || blocked.has(p.accountId)) continue;
     if (!wantsGender(me.seeking, p.gender)) continue;
     if (!wantsGender(p.seeking, me.gender)) continue;
+    // Incógnito: solo aparece a quien ya le dio like.
+    if (p.incognito && !likedMe.has(p.accountId)) continue;
+    if (passport && p.zone !== passport) continue;
     const other = await store.getAccountById(p.accountId);
     if (!other || other.banned) continue;
     out.push(p);
   }
-  out.sort((a, b) => profileDistanceKm(me, a) - profileDistanceKm(me, b));
+  // Destacados (Boost activo) primero; después, por distancia.
+  out.sort((a, b) => {
+    const ba = boostActive(a) ? 0 : 1;
+    const bb = boostActive(b) ? 0 : 1;
+    if (ba !== bb) return ba - bb;
+    return profileDistanceKm(me, a) - profileDistanceKm(me, b);
+  });
   return out;
 }
 
@@ -547,8 +615,15 @@ app.get(
       if (intention && p.intention !== intention) return false;
       return true;
     });
+    const incoming = new Map(
+      (await store.listLikesTo(account.id))
+        .filter((x) => x.kind === "superlike" && x.message)
+        .map((x) => [x.fromAccountId, x.message]),
+    );
     res.json({
-      ok: true, profiles: list.slice(0, 50).map((p) => publicProfile(p, me)),
+      ok: true,
+      profiles: list.slice(0, 50).map((p) =>
+        publicProfile(p, me, { superlikeMessage: incoming.get(p.accountId) })),
       ...(await swipeAllowance(account)),
     });
   }),
@@ -574,7 +649,9 @@ app.post(
     if (!account) return;
     const me = await store.getProfile(account.id);
     if (!me) return bad(res, 400, "Primero crea tu perfil.");
-    const { toAccountId, kind } = (req.body ?? {}) as { toAccountId?: unknown; kind?: unknown };
+    const { toAccountId, kind, message: rawMessage } = (req.body ?? {}) as
+      { toAccountId?: unknown; kind?: unknown; message?: unknown };
+    const message = typeof rawMessage === "string" ? rawMessage.trim().slice(0, SUPERLIKE_MESSAGE_MAX) : "";
     const targetId = Number(toAccountId);
     if (!Number.isInteger(targetId) || targetId === account.id) return bad(res, 400, "Perfil no válido.");
     if (!["pass", "like", "superlike"].includes(String(kind))) return bad(res, 400, "Acción no válida.");
@@ -607,7 +684,10 @@ app.post(
       }
     }
 
-    await store.upsertSwipe(account.id, targetId, String(kind));
+    if (message && (kind !== "superlike" || !premium)) {
+      return bad(res, 403, "Mandar una frase con tu Super Like es función Premium.");
+    }
+    await store.upsertSwipe(account.id, targetId, String(kind), kind === "superlike" ? message : "");
     let match = null;
     if (kind === "like" || kind === "superlike") {
       const back = await store.getSwipe(targetId, account.id);
@@ -655,10 +735,20 @@ app.get(
       if (blocked.has(like.fromAccountId)) continue;
       if (await store.getMatchBetween(account.id, like.fromAccountId)) continue;
       const p = await store.getProfile(like.fromAccountId);
-      if (p && !p.hidden) visible.push({ ...publicProfile(p, me), superlike: like.kind === "superlike" });
+      if (p && !p.hidden) {
+        visible.push({
+          ...publicProfile(p, me, { superlikeMessage: like.message || undefined }),
+          superlike: like.kind === "superlike",
+        });
+      }
     }
     if (!isPremium(account)) {
-      res.json({ ok: true, premium: false, count: visible.length, profiles: [] });
+      // Gratis: solo el conteo y tarjetas borrosas. No sale nombre,
+      // foto, edad ni ningún dato que identifique a la persona.
+      res.json({
+        ok: true, premium: false, count: visible.length, profiles: [],
+        blurred: visible.map((v) => ({ blurred: true, superlike: v.superlike })),
+      });
       return;
     }
     res.json({ ok: true, premium: true, count: visible.length, profiles: visible });
@@ -829,6 +919,100 @@ app.post(
   }),
 );
 
+// --- Incógnito y pasaporte por zonas (Premium) ---
+app.post(
+  "/api/profile/incognito",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    if (!isPremium(account)) return bad(res, 403, "El modo incógnito es función Premium.");
+    const me = await store.getProfile(account.id);
+    if (!me) return bad(res, 400, "Primero crea tu perfil.");
+    const enabled = (req.body as { enabled?: unknown })?.enabled === true;
+    const saved = await store.patchProfileExtras(account.id, { incognito: enabled });
+    res.json({ ok: true, incognito: saved?.incognito ?? enabled });
+  }),
+);
+
+app.post(
+  "/api/profile/explore-zone",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    const me = await store.getProfile(account.id);
+    if (!me) return bad(res, 400, "Primero crea tu perfil.");
+    const zoneRaw = (req.body as { zone?: unknown })?.zone;
+    const zone = typeof zoneRaw === "string" && zoneRaw ? zoneRaw : null;
+    if (zone && !PASSPORT_ZONES[zone]) return bad(res, 400, "Esa zona no está en el pasaporte.");
+    if (zone && !isPremium(account)) {
+      return bad(res, 403, "Deslizar en otra zona es función Premium.");
+    }
+    const saved = await store.patchProfileExtras(account.id, { exploreZone: zone });
+    res.json({
+      ok: true, exploreZone: saved?.exploreZone ?? null,
+      exploreZoneLabel: zone ? PASSPORT_ZONES[zone] : null,
+    });
+  }),
+);
+
+// --- Boost: destacar el perfil 30 minutos ---
+// Premium: 1 gratis cada 30 días. Suelto: $29 por tarjeta (enlace
+// Stripe STRIPE_LINK_BOOST) o transferencia concepto «citas» monto $29;
+// la detección SPEI distingue por monto (29 Boost, 79 Premium).
+app.post(
+  "/api/boost",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    const me = await store.getProfile(account.id);
+    if (!me) return bad(res, 400, "Primero crea tu perfil.");
+    if (boostActive(me)) {
+      res.json({ ok: true, active: true, boostUntil: me.boostUntil, note: "Tu perfil ya está destacado." });
+      return;
+    }
+    if (freeBoostAvailable(account, me)) {
+      const until = await activateBoost(account.id);
+      await store.patchProfileExtras(account.id, { boostFreeUsedAt: new Date().toISOString() });
+      res.json({
+        ok: true, active: true, boostUntil: until, free: true,
+        note: "🔥 Boost gratis de Premium activado: tu perfil sale primero por 30 minutos.",
+      });
+      return;
+    }
+    const settings = await effectiveSettings();
+    if (!settings.saleMode) return bad(res, 403, "La venta aún no está encendida.");
+    const method = String((req.body as { method?: unknown })?.method ?? "");
+    if (!["stripe", "spei"].includes(method)) {
+      return bad(res, 400, "Elige cómo pagar tu Boost.", { code: "boost_pay", amount: settings.boostPrice });
+    }
+    if (method === "stripe" && !settings.stripeLinkBoost) {
+      return bad(res, 503, "El pago con tarjeta del Boost aún no está configurado. Usa transferencia.");
+    }
+    if (method === "spei" && !settings.clabe) {
+      return bad(res, 503, "La transferencia aún no está configurada.");
+    }
+    const payment = await store.createPayment({
+      folio: newFolio(),
+      accountId: account.id,
+      email: account.email,
+      kind: "boost",
+      amount: settings.boostPrice,
+      method,
+    });
+    res.status(201).json({
+      ok: true, active: false,
+      folio: payment.folio, amount: payment.amount, method,
+      stripeLink: method === "stripe" ? settings.stripeLinkBoost : null,
+      clabe: method === "spei" ? settings.clabe : null,
+      concept: "citas",
+      note:
+        method === "stripe"
+          ? "Paga con el mismo correo de tu cuenta y tu Boost se activa solo."
+          : `Transfiere $${settings.boostPrice} exactos con concepto «citas» y tu Boost se activa solo en minutos.`,
+    });
+  }),
+);
+
 // --- Premium: pagar con tarjeta (enlace Stripe) o transferencia SPEI ---
 app.post(
   "/api/premium/checkout",
@@ -917,7 +1101,10 @@ app.post(
     if (Number.isInteger(Number(body.premiumPrice)) && Number(body.premiumPrice) >= 1 && Number(body.premiumPrice) <= 10000) {
       patch.premiumPrice = Number(body.premiumPrice);
     }
-    for (const field of ["stripeLinkPremium", "clabe", "whatsapp"] as const) {
+    if (Number.isInteger(Number(body.boostPrice)) && Number(body.boostPrice) >= 1 && Number(body.boostPrice) <= 10000) {
+      patch.boostPrice = Number(body.boostPrice);
+    }
+    for (const field of ["stripeLinkPremium", "stripeLinkBoost", "clabe", "whatsapp"] as const) {
       if (typeof body[field] === "string") patch[field] = (body[field] as string).trim() || null;
     }
     if (typeof body.saleMode === "boolean") patch.saleMode = body.saleMode;
@@ -963,13 +1150,15 @@ app.post(
       paymentsTotal: await store.countPayments(),
       paymentsConfirmed: await store.countPayments("confirmed"),
       paymentsPending: pending.length,
-      pendingPayments: pending.map((p) => ({ id: p.id, folio: p.folio, email: p.email, amount: p.amount, method: p.method })),
+      pendingPayments: pending.map((p) => ({ id: p.id, folio: p.folio, email: p.email, amount: p.amount, method: p.method, kind: p.kind })),
       reportsPending: reports.length,
       reports: reportViews,
       premiumPrice: settings.premiumPrice,
+      boostPrice: settings.boostPrice,
       saleMode: settings.saleMode,
       hasClabe: Boolean(settings.clabe),
       hasStripeLink: Boolean(settings.stripeLinkPremium),
+      hasStripeLinkBoost: Boolean(settings.stripeLinkBoost),
       mailConfigured: mailConfigured(),
     });
   }),
@@ -1046,7 +1235,7 @@ app.post(
     const sevenDaysAgo = Date.now() - 7 * 24 * 3600 * 1000;
     let activated = 0;
     for (const notice of pending) {
-      if (notice.amountMxn !== settings.premiumPrice) continue;
+      if (notice.amountMxn !== settings.premiumPrice && notice.amountMxn !== settings.boostPrice) continue;
       const candidates = (await store.listPayments("pending")).filter(
         (p) => p.amount === notice.amountMxn && new Date(p.createdAt).getTime() >= sevenDaysAgo,
       );

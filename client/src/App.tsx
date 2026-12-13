@@ -399,6 +399,8 @@ export default function App() {
           <Discover
             state={state}
             account={account}
+            profile={profile}
+            onProfile={setProfile}
             onPremiumActive={() => setAccount({ ...account, premium: true })}
           />
         )}
@@ -798,7 +800,11 @@ function ProfileCard({ profile }: { profile: Profile }) {
         <h3>
           {profile.name}, {profile.age}
           {profile.superlike && <span className="super-badge"> ⭐ Superlike</span>}
+          {profile.boosted && <span className="boost-badge"> 🔥 Destacado</span>}
         </h3>
+        {profile.superlikeMessage && (
+          <p className="super-message">⭐ Te dejó este mensaje: “{profile.superlikeMessage}”</p>
+        )}
         <p className="muted">📍 {distanceText(profile)} · {INTENTIONS[profile.intention] ?? profile.intention}</p>
         {profile.bio && <p>{profile.bio}</p>}
         {profile.interests.length > 0 && (
@@ -811,7 +817,160 @@ function ProfileCard({ profile }: { profile: Profile }) {
   );
 }
 
-function Discover({ state, account, onPremiumActive }: { state: PublicState; account: Account; onPremiumActive: () => void }) {
+
+// Pasaporte por zonas (Premium): deslizar en Centro, Zona Hotelera,
+// Puerto Cancún, Playa del Carmen o Tulum antes de ir.
+function PassportBar({
+  state, account, profile, onProfile, onChanged,
+}: {
+  state: PublicState; account: Account; profile: Profile;
+  onProfile: (p: Profile) => void; onChanged: () => void;
+}) {
+  const [error, setError] = useState("");
+  async function choose(zone: string) {
+    setError("");
+    try {
+      const res = await api.setExploreZone(zone || null);
+      onProfile({ ...profile, exploreZone: res.exploreZone });
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  return (
+    <div className="passport-bar">
+      <label>
+        🛂 Deslizar en
+        <select value={profile.exploreZone ?? ""} onChange={(e) => choose(e.target.value)}>
+          <option value="">Cerca de mí (mi zona/GPS)</option>
+          {state.passportZones.map((z) => (
+            <option key={z.key} value={z.key}>
+              {z.label}{account.premium ? "" : " 🔒 Premium"}
+            </option>
+          ))}
+        </select>
+      </label>
+      {profile.exploreZone && (
+        <p className="muted small">
+          Estás deslizando en {state.passportZones.find((z) => z.key === profile.exploreZone)?.label ?? profile.exploreZone}.
+        </p>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+// Boost: destacar el perfil 30 minutos. Premium trae 1 gratis al mes;
+// suelto cuesta $29 (tarjeta o transferencia concepto «citas»).
+function BoostBox({
+  state, account, profile, onProfile, compact,
+}: {
+  state: PublicState; account: Account; profile: Profile;
+  onProfile: (p: Profile) => void; compact?: boolean;
+}) {
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [checkout, setCheckout] = useState<{
+    folio?: string; amount?: number; stripeLink?: string | null;
+    clabe?: string | null; concept?: string; note: string;
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const active = Boolean(profile.boostUntil && new Date(profile.boostUntil).getTime() > Date.now());
+
+  async function activate(method?: "stripe" | "spei") {
+    setError("");
+    setMessage("");
+    setBusy(true);
+    try {
+      const res = await api.boost(method);
+      if (res.active) {
+        onProfile({ ...profile, boostUntil: res.boostUntil ?? null });
+        setMessage(res.note);
+        setCheckout(null);
+      } else {
+        setCheckout(res);
+        if (method === "stripe" && res.stripeLink) window.open(res.stripeLink, "_blank");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (active) {
+    return (
+      <div className="boost-box">
+        <p>🔥 <strong>Tu perfil está destacado</strong> hasta las{" "}
+          {new Date(profile.boostUntil!).toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit" })}.
+          Sales primero en tu zona.</p>
+        {message && <p>{message}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="boost-box">
+      {!compact && <h3>🔥 Destacar mi perfil — 30 minutos</h3>}
+      <p className="muted small">
+        Tu perfil sale primero en tu zona por 30 minutos y te ve mucha más gente.
+        {account.premium
+          ? " Con Premium tienes 1 gratis cada mes."
+          : ` Cuesta $${state.boostPrice} MXN; con Premium, 1 gratis al mes.`}
+      </p>
+      <div className="row-actions">
+        {account.premium ? (
+          <button className="primary small-btn" disabled={busy} onClick={() => activate()}>
+            🔥 Activar mi Boost
+          </button>
+        ) : (
+          <>
+            <button className="primary small-btn" disabled={busy} onClick={() => activate("stripe")}>
+              💳 Boost ${state.boostPrice} con tarjeta
+            </button>
+            <button className="ghost small-btn" disabled={busy} onClick={() => activate("spei")}>
+              🏦 Boost por transferencia
+            </button>
+          </>
+        )}
+        {account.premium && (
+          <>
+            <button className="ghost small-btn" disabled={busy} onClick={() => activate("stripe")}>
+              💳 Otro Boost ${state.boostPrice}
+            </button>
+            <button className="ghost small-btn" disabled={busy} onClick={() => activate("spei")}>
+              🏦 Otro por transferencia
+            </button>
+          </>
+        )}
+      </div>
+      {checkout && (
+        <div className="checkout-box">
+          <p><strong>Folio {checkout.folio}</strong> · ${checkout.amount} MXN</p>
+          {checkout.clabe && (
+            <>
+              <p>CLABE: <code>{checkout.clabe}</code>{" "}
+                <button className="ghost small-btn" onClick={() => navigator.clipboard?.writeText(checkout.clabe ?? "")}>
+                  Copiar CLABE
+                </button>
+              </p>
+              <p>Concepto: <code>{checkout.concept}</code> (solo esa palabra)</p>
+            </>
+          )}
+          <p className="muted small">{checkout.note}</p>
+        </div>
+      )}
+      {message && <p>{message}</p>}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+function Discover({
+  state, account, profile, onProfile, onPremiumActive,
+}: {
+  state: PublicState; account: Account; profile: Profile;
+  onProfile: (p: Profile) => void; onPremiumActive: () => void;
+}) {
   const [deck, setDeck] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -846,9 +1005,18 @@ function Discover({ state, account, onPremiumActive }: { state: PublicState; acc
   async function swipe(kind: "pass" | "like" | "superlike") {
     if (!current) return;
     const target = current;
+    let message: string | undefined;
+    if (kind === "superlike" && account.premium) {
+      const text = window.prompt(
+        `⭐ Super Like para ${target.name}. ¿Quieres dejarle una frase corta? (opcional, Premium)`,
+        "",
+      );
+      if (text === null) return; // canceló
+      message = text.trim().slice(0, 140) || undefined;
+    }
     setDeck((d) => d.slice(1));
     try {
-      const res = await api.swipe(target.accountId, kind);
+      const res = await api.swipe(target.accountId, kind, message);
       setSwipesLeft(res.swipesLeft);
       setDailyLimit(res.dailyLimit);
       if (res.match) setMatch(res.match.profile);
@@ -879,6 +1047,8 @@ function Discover({ state, account, onPremiumActive }: { state: PublicState; acc
         <h2>Descubrir</h2>
         <button className="ghost small-btn" onClick={() => setShowFilters(!showFilters)}>⚙️ Filtros</button>
       </div>
+      <PassportBar state={state} account={account} profile={profile} onProfile={onProfile} onChanged={load} />
+      <BoostBox state={state} account={account} profile={profile} onProfile={onProfile} compact />
       {showFilters && (
         <div className="filters">
           <label>Distancia máxima
@@ -997,10 +1167,11 @@ function Nearby() {
 function Likes({ state, account, onPremium }: { state: PublicState; account: Account; onPremium: () => void }) {
   const [count, setCount] = useState(0);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [blurred, setBlurred] = useState<{ blurred: true; superlike: boolean }[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     api.likes()
-      .then((res) => { setCount(res.count); setProfiles(res.profiles); })
+      .then((res) => { setCount(res.count); setProfiles(res.profiles); setBlurred(res.blurred ?? []); })
       .catch((e) => setError((e as Error).message));
   }, []);
   return (
@@ -1012,6 +1183,17 @@ function Likes({ state, account, onPremium }: { state: PublicState; account: Acc
       ) : !account.premium ? (
         <div className="empty">
           <p>💛 {count} {count === 1 ? "persona te dio" : "personas te dieron"} like.</p>
+          <div className="blurred-grid" aria-hidden="true">
+            {(blurred.length ? blurred : Array.from({ length: count }, () => ({ blurred: true as const, superlike: false })))
+              .slice(0, 12)
+              .map((b, i) => (
+                <div key={i} className="blurred-card">
+                  <span className="blurred-face">👤</span>
+                  {b.superlike && <span className="blurred-star">⭐</span>}
+                  <span className="blurred-lock">🔒</span>
+                </div>
+              ))}
+          </div>
           <p className="muted">Con Premium (${state.premiumPrice} MXN/mes) ves quiénes son y les das like de vuelta al instante.</p>
           <button className="primary" onClick={onPremium}>Quiero Premium</button>
         </div>
@@ -1023,6 +1205,7 @@ function Likes({ state, account, onPremium }: { state: PublicState; account: Acc
               <div>
                 <strong>{p.name}, {p.age}{p.superlike ? " ⭐" : ""}</strong>
                 <p className="muted small">📍 {distanceText(p)}</p>
+                {p.superlikeMessage && <p className="super-message">“{p.superlikeMessage}”</p>}
               </div>
               <button
                 className="primary small-btn"
@@ -1217,7 +1400,10 @@ function MyProfile({
             <ul>
               <li>Deslizar sin límite (gratis: 15 swipes al día)</li>
               <li>Ver quién te dio like</li>
-              <li>5 superlikes al día y deshacer swipe</li>
+              <li>🔥 1 Boost gratis al mes (destacar 30 minutos)</li>
+              <li>🛂 Pasaporte: deslizar en otra zona o ciudad</li>
+              <li>🕶️ Modo incógnito: solo te ve quien tú eliges</li>
+              <li>⭐ Frase con tu Super Like, 5 al día y deshacer swipe</li>
             </ul>
             <PremiumPay
               state={state}
@@ -1225,6 +1411,33 @@ function MyProfile({
             />
           </>
         )}
+      </div>
+
+      <BoostBox state={state} account={account} profile={profile} onProfile={onProfile} />
+
+      <div className="premium-box">
+        <h3>🕶️ Modo incógnito</h3>
+        <p className="muted small">
+          Activado, tu perfil solo aparece a las personas a las que tú ya les diste like.
+          {!account.premium && ` Es función Premium ($${state.premiumPrice} MXN/mes).`}
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={Boolean(profile.incognito)}
+            disabled={!account.premium}
+            onChange={async (e) => {
+              const enabled = e.target.checked;
+              try {
+                const res = await api.setIncognito(enabled);
+                onProfile({ ...profile, incognito: res.incognito });
+              } catch {
+                onProfile({ ...profile });
+              }
+            }}
+          />
+          Solo me ve quien yo elija{account.premium ? "" : " 🔒"}
+        </label>
       </div>
 
       <div className="premium-box">
@@ -1260,6 +1473,8 @@ function CreatorPanel({ state }: { state: PublicState }) {
   const [stats, setStats] = useState<Record<string, unknown> | null>(null);
   const [price, setPrice] = useState(String(state.premiumPrice));
   const [stripeLink, setStripeLink] = useState(state.stripeLinkPremium ?? "");
+  const [boostPrice, setBoostPrice] = useState(String(state.boostPrice));
+  const [stripeLinkBoost, setStripeLinkBoost] = useState("");
   const [clabe, setClabe] = useState(state.clabe ?? "");
   const [saleMode, setSaleMode] = useState(state.saleMode);
   const [founderEmail, setFounderEmail] = useState("");
@@ -1285,6 +1500,8 @@ function CreatorPanel({ state }: { state: PublicState }) {
         pin,
         premiumPrice: Number(price),
         stripeLinkPremium: stripeLink.trim(),
+        boostPrice: Number(boostPrice),
+        ...(stripeLinkBoost.trim() ? { stripeLinkBoost: stripeLinkBoost.trim() } : {}),
         clabe: clabe.trim(),
         saleMode,
       });
@@ -1300,7 +1517,7 @@ function CreatorPanel({ state }: { state: PublicState }) {
     return <button className="ghost small-btn" onClick={() => setOpen(true)}>🔐 Panel del fundador</button>;
   }
 
-  const pendingPayments = (stats?.pendingPayments as { id: number; folio: string; email: string; amount: number; method: string }[]) ?? [];
+  const pendingPayments = (stats?.pendingPayments as { id: number; folio: string; email: string; amount: number; method: string; kind?: string }[]) ?? [];
   const reports = (stats?.reports as {
     id: number; reason: string; detail: string; fromName: string;
     toName: string; toEmail: string | null; toBanned: boolean;
@@ -1330,6 +1547,12 @@ function CreatorPanel({ state }: { state: PublicState }) {
       <label>Enlace de pago Stripe (Premium)
         <input value={stripeLink} onChange={(e) => setStripeLink(e.target.value)} placeholder="https://buy.stripe.com/…" />
       </label>
+      <label>Precio Boost suelto (MXN, 30 minutos)
+        <input inputMode="numeric" value={boostPrice} onChange={(e) => setBoostPrice(e.target.value.replace(/\D/g, ""))} />
+      </label>
+      <label>Enlace de pago Stripe (Boost, opcional)
+        <input value={stripeLinkBoost} onChange={(e) => setStripeLinkBoost(e.target.value)} placeholder="https://buy.stripe.com/… (vacío = no cambiar)" />
+      </label>
       <label>CLABE para transferencia (concepto «citas»)
         <input value={clabe} onChange={(e) => setClabe(e.target.value.replace(/\D/g, "").slice(0, 18))} placeholder="18 dígitos" />
       </label>
@@ -1346,7 +1569,7 @@ function CreatorPanel({ state }: { state: PublicState }) {
             <div key={p.id} className="list-row">
               <div className="grow">
                 <strong>{p.folio}</strong>
-                <p className="muted small">{p.email} · ${p.amount} · {p.method ?? ""}</p>
+                <p className="muted small">{p.email} · ${p.amount} · {p.method ?? ""}{p.kind === "boost" ? " · 🔥 Boost" : " · Premium"}</p>
               </div>
               <button className="primary small-btn" onClick={async () => { await api.creatorDecidePayment(pin, p.id, true); await loadStats(); }}>Confirmar</button>
               <button className="ghost small-btn" onClick={async () => { await api.creatorDecidePayment(pin, p.id, false); await loadStats(); }}>Rechazar</button>

@@ -42,6 +42,10 @@ export const profiles = pgTable("profiles", {
   interests: text("interests").default("[]").notNull(), // JSON: lista de textos
   photo: text("photo"), // data URI jpeg/png/webp (máx. ~1.5 MB) o null = avatar
   hidden: boolean("hidden").default(false).notNull(), // pausar perfil
+  incognito: boolean("incognito").default(false).notNull(), // Premium: solo me ve quien ya me gustó
+  exploreZone: text("explore_zone"), // Premium: pasaporte por zonas (null = mi zona/GPS)
+  boostUntil: timestamp("boost_until"), // destacar perfil 30 min
+  boostFreeUsedAt: timestamp("boost_free_used_at"), // último Boost gratis mensual Premium
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -54,6 +58,7 @@ export const swipes = pgTable(
     fromAccountId: integer("from_account_id").references(() => accounts.id).notNull(),
     toAccountId: integer("to_account_id").references(() => accounts.id).notNull(),
     kind: text("kind").notNull(), // pass | like | superlike
+    message: text("message").default("").notNull(), // frase del Super Like (Premium)
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [uniqueIndex("swipes_pair_idx").on(t.fromAccountId, t.toAccountId)],
@@ -137,6 +142,8 @@ export const settings = pgTable("settings", {
   id: serial("id").primaryKey(),
   premiumPrice: integer("premium_price").default(79).notNull(),
   stripeLinkPremium: text("stripe_link_premium"),
+  boostPrice: integer("boost_price").default(29).notNull(),
+  stripeLinkBoost: text("stripe_link_boost"),
   clabe: text("clabe"),
   whatsapp: text("whatsapp"),
   saleMode: boolean("sale_mode").default(false).notNull(),

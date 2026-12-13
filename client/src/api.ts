@@ -84,6 +84,8 @@ export type PublicState = {
   ok: boolean;
   zones: Zone[];
   premiumPrice: number;
+  boostPrice: number;
+  passportZones: Zone[];
   saleMode: boolean;
   clabe: string | null;
   concept: string;
@@ -115,6 +117,11 @@ export type Profile = {
   hidden?: boolean;
   hasGps?: boolean; // solo en mi perfil: si tengo GPS guardado
   superlike?: boolean;
+  boosted?: boolean;
+  superlikeMessage?: string; // frase que te dejó con su Super Like
+  incognito?: boolean; // solo en mi perfil
+  exploreZone?: string | null; // solo en mi perfil (pasaporte)
+  boostUntil?: string | null; // solo en mi perfil
 };
 export type MatchView = {
   id: number;
@@ -159,7 +166,11 @@ export const api = {
   verifyCode: (email: string, code: string) =>
     post<{ ok: boolean; token: string; account: Account; profile: Profile | null }>("/api/auth/verify-code", { email, code }),
   logout: () => post<{ ok: boolean }>("/api/auth/logout", {}),
-  me: () => call<{ ok: boolean; account: Account; profile: Profile | null } & SwipeAllowance>("/api/me"),
+  me: () =>
+    call<
+      { ok: boolean; account: Account; profile: Profile | null; boostUntil: string | null; freeBoostAvailable: boolean }
+      & SwipeAllowance
+    >("/api/me"),
   saveProfile: (profile: Record<string, unknown>) =>
     post<{ ok: boolean; profile: Profile }>("/api/profile", profile),
   discover: (filters: { maxKm?: number; minAge?: number; maxAge?: number; intention?: string }) => {
@@ -171,16 +182,32 @@ export const api = {
     return call<{ ok: boolean; profiles: Profile[] } & SwipeAllowance>(`/api/discover?${q.toString()}`);
   },
   nearby: () => call<{ ok: boolean; profiles: Profile[] }>("/api/nearby"),
-  swipe: (toAccountId: number, kind: "pass" | "like" | "superlike") =>
+  swipe: (toAccountId: number, kind: "pass" | "like" | "superlike", message?: string) =>
     post<{ ok: boolean; match: { id: number; profile: Profile } | null } & SwipeAllowance>(
-      "/api/swipe", { toAccountId, kind },
+      "/api/swipe", { toAccountId, kind, ...(message ? { message } : {}) },
     ),
+  setIncognito: (enabled: boolean) =>
+    post<{ ok: boolean; incognito: boolean }>("/api/profile/incognito", { enabled }),
+  setExploreZone: (zone: string | null) =>
+    post<{ ok: boolean; exploreZone: string | null; exploreZoneLabel: string | null }>(
+      "/api/profile/explore-zone", { zone },
+    ),
+  boost: (method?: "stripe" | "spei") =>
+    post<{
+      ok: boolean; active: boolean; boostUntil?: string; free?: boolean; note: string;
+      folio?: string; amount?: number; stripeLink?: string | null;
+      clabe?: string | null; concept?: string;
+    }>("/api/boost", method ? { method } : {}),
   pushVapidKey: () => call<{ ok: boolean; publicKey: string }>("/api/push/vapid-public-key"),
   pushSubscribe: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
     post<{ ok: boolean }>("/api/push/subscribe", sub),
   pushUnsubscribe: (endpoint: string) => post<{ ok: boolean }>("/api/push/unsubscribe", { endpoint }),
   undoSwipe: () => post<{ ok: boolean; profile: Profile | null }>("/api/swipe/undo", {}),
-  likes: () => call<{ ok: boolean; premium: boolean; count: number; profiles: Profile[] }>("/api/likes"),
+  likes: () =>
+    call<{
+      ok: boolean; premium: boolean; count: number; profiles: Profile[];
+      blurred?: { blurred: true; superlike: boolean }[];
+    }>("/api/likes"),
   matches: () => call<{ ok: boolean; matches: MatchView[] }>("/api/matches"),
   messages: (matchId: number) =>
     call<{ ok: boolean; messages: ChatMessage[] }>(`/api/matches/${matchId}/messages`),

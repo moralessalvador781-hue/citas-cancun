@@ -37,6 +37,9 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
+      # Enlace Stripe del Boost suelto ($29); vacío = solo transferencia.
+      - key: STRIPE_LINK_BOOST
+        sync: false
       # CLABE Spin del creador (para mostrarla y para conciliar SPEI).
       - key: PAYMENT_CLABE
         sync: false

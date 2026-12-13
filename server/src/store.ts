@@ -32,6 +32,10 @@ export type Profile = {
   interests: string[];
   photo: string | null;
   hidden: boolean;
+  incognito: boolean; // Premium: solo me ve quien ya me dio like
+  exploreZone: string | null; // Premium: pasaporte por zonas
+  boostUntil: string | null; // destacar 30 min
+  boostFreeUsedAt: string | null; // último Boost gratis mensual
   createdAt: string;
   updatedAt: string;
 };
@@ -41,6 +45,7 @@ export type Swipe = {
   fromAccountId: number;
   toAccountId: number;
   kind: string; // pass | like | superlike
+  message: string; // frase adjunta al Super Like (Premium)
   createdAt: string;
 };
 
@@ -75,7 +80,7 @@ export type Payment = {
   folio: string;
   accountId: number | null;
   email: string;
-  kind: string; // premium
+  kind: string; // premium | boost
   amount: number; // MXN enteros (79 por defecto, editable)
   method: string | null; // spei | stripe
   status: string; // pending | confirmed | rejected
@@ -86,6 +91,8 @@ export type Settings = {
   id: number;
   premiumPrice: number;
   stripeLinkPremium: string | null;
+  boostPrice: number;
+  stripeLinkBoost: string | null;
   clabe: string | null;
   whatsapp: string | null;
   saleMode: boolean;
@@ -145,11 +152,12 @@ export interface Store {
   markLoginCodeUsed(id: number): Promise<void>;
   // Perfiles
   getProfile(accountId: number): Promise<Profile | null>;
-  saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt">): Promise<Profile>;
+  saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt" | "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">): Promise<Profile>;
+  patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">>): Promise<Profile | null>;
   listProfiles(): Promise<Profile[]>;
   countProfiles(): Promise<number>;
   // Swipes
-  upsertSwipe(fromAccountId: number, toAccountId: number, kind: string): Promise<Swipe>;
+  upsertSwipe(fromAccountId: number, toAccountId: number, kind: string, message?: string): Promise<Swipe>;
   getSwipe(fromAccountId: number, toAccountId: number): Promise<Swipe | null>;
   deleteSwipe(fromAccountId: number, toAccountId: number): Promise<boolean>;
   listSwipesFrom(fromAccountId: number): Promise<Swipe[]>;
@@ -208,7 +216,7 @@ class MemoryStore implements Store {
   private payments: Payment[] = [];
   private notices: BankNotice[] = [];
   private settings: Settings = {
-    id: 1, premiumPrice: 79, stripeLinkPremium: null, clabe: null,
+    id: 1, premiumPrice: 79, stripeLinkPremium: null, boostPrice: 29, stripeLinkBoost: null, clabe: null,
     whatsapp: null, saleMode: false, creatorPinHash: null,
     vapidPublicKey: null, vapidPrivateKey: null, updatedAt: now(),
   };
@@ -281,19 +289,25 @@ class MemoryStore implements Store {
   async bumpLoginAttempts(id: number) { const c = this.codes.find((x) => x.id === id); if (c) c.attempts++; }
   async markLoginCodeUsed(id: number) { const c = this.codes.find((x) => x.id === id); if (c) c.usedAt = now(); }
   async getProfile(accountId: number) { const p = this.profiles.find((x) => x.accountId === accountId); return p ? { ...p } : null; }
-  async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt">) {
+  async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt" | "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">) {
     const existing = this.profiles.find((x) => x.accountId === accountId);
     if (existing) { Object.assign(existing, p, { updatedAt: now() }); return { ...existing }; }
-    const created: Profile = { id: this.seq++, accountId, ...p, createdAt: now(), updatedAt: now() };
+    const created: Profile = { id: this.seq++, accountId, ...p, incognito: false, exploreZone: null, boostUntil: null, boostFreeUsedAt: null, createdAt: now(), updatedAt: now() };
     this.profiles.push(created);
     return { ...created };
   }
+  async patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">>) {
+    const existing = this.profiles.find((x) => x.accountId === accountId);
+    if (!existing) return null;
+    Object.assign(existing, patch, { updatedAt: now() });
+    return { ...existing };
+  }
   async listProfiles() { return this.profiles.map((p) => ({ ...p })); }
   async countProfiles() { return this.profiles.length; }
-  async upsertSwipe(fromAccountId: number, toAccountId: number, kind: string) {
+  async upsertSwipe(fromAccountId: number, toAccountId: number, kind: string, message = "") {
     const existing = this.swipes.find((s) => s.fromAccountId === fromAccountId && s.toAccountId === toAccountId);
-    if (existing) { existing.kind = kind; existing.createdAt = now(); return { ...existing }; }
-    const s: Swipe = { id: this.seq++, fromAccountId, toAccountId, kind, createdAt: now() };
+    if (existing) { existing.kind = kind; existing.message = message; existing.createdAt = now(); return { ...existing }; }
+    const s: Swipe = { id: this.seq++, fromAccountId, toAccountId, kind, message, createdAt: now() };
     this.swipes.push(s);
     return { ...s };
   }
@@ -414,13 +428,19 @@ const toProfile = (r: Row): Profile => {
     lng: r.lng == null ? null : Number(r.lng),
     intention: String(r.intention), bio: String(r.bio ?? ""),
     interests, photo: r.photo == null ? null : String(r.photo),
-    hidden: Boolean(r.hidden), createdAt: iso(r.created_at) ?? now(),
+    hidden: Boolean(r.hidden),
+    incognito: Boolean(r.incognito),
+    exploreZone: r.explore_zone == null ? null : String(r.explore_zone),
+    boostUntil: iso(r.boost_until),
+    boostFreeUsedAt: iso(r.boost_free_used_at),
+    createdAt: iso(r.created_at) ?? now(),
     updatedAt: iso(r.updated_at) ?? now(),
   };
 };
 const toSwipe = (r: Row): Swipe => ({
   id: Number(r.id), fromAccountId: Number(r.from_account_id),
   toAccountId: Number(r.to_account_id), kind: String(r.kind),
+  message: String(r.message ?? ""),
   createdAt: iso(r.created_at) ?? now(),
 });
 const toMatch = (r: Row): Match => ({
@@ -447,6 +467,8 @@ const toPayment = (r: Row): Payment => ({
 const toSettings = (r: Row): Settings => ({
   id: Number(r.id), premiumPrice: Number(r.premium_price),
   stripeLinkPremium: r.stripe_link_premium == null ? null : String(r.stripe_link_premium),
+  boostPrice: r.boost_price == null ? 29 : Number(r.boost_price),
+  stripeLinkBoost: r.stripe_link_boost == null ? null : String(r.stripe_link_boost),
   clabe: r.clabe == null ? null : String(r.clabe),
   whatsapp: r.whatsapp == null ? null : String(r.whatsapp),
   saleMode: Boolean(r.sale_mode),
@@ -553,7 +575,7 @@ class PgStore implements Store {
   async bumpLoginAttempts(id: number) { await this.pool.query("UPDATE login_codes SET attempts = attempts + 1 WHERE id = $1", [id]); }
   async markLoginCodeUsed(id: number) { await this.pool.query("UPDATE login_codes SET used_at = now() WHERE id = $1", [id]); }
   async getProfile(accountId: number) { const r = await this.one("SELECT * FROM profiles WHERE account_id = $1", [accountId]); return r ? toProfile(r) : null; }
-  async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt">) {
+  async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt" | "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">) {
     const r = await this.one(
       `INSERT INTO profiles (account_id, name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, hidden)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
@@ -566,13 +588,24 @@ class PgStore implements Store {
       [accountId, p.name, p.age, p.gender, p.seeking, p.zone, p.lat, p.lng, p.intention, p.bio, JSON.stringify(p.interests), p.photo, p.hidden]);
     return toProfile(r!);
   }
+  async patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">>) {
+    const current = await this.getProfile(accountId);
+    if (!current) return null;
+    const next = { ...current, ...patch };
+    const r = await this.one(
+      `UPDATE profiles SET incognito=$2, explore_zone=$3, boost_until=$4,
+         boost_free_used_at=$5, updated_at=now() WHERE account_id=$1 RETURNING *`,
+      [accountId, next.incognito, next.exploreZone, next.boostUntil, next.boostFreeUsedAt]);
+    return r ? toProfile(r) : null;
+  }
   async listProfiles() { return (await this.all("SELECT * FROM profiles ORDER BY id")).map(toProfile); }
   async countProfiles() { const r = await this.one("SELECT COUNT(*)::int AS n FROM profiles"); return Number(r?.n ?? 0); }
-  async upsertSwipe(fromAccountId: number, toAccountId: number, kind: string) {
+  async upsertSwipe(fromAccountId: number, toAccountId: number, kind: string, message = "") {
     const r = await this.one(
-      `INSERT INTO swipes (from_account_id, to_account_id, kind) VALUES ($1,$2,$3)
-       ON CONFLICT (from_account_id, to_account_id) DO UPDATE SET kind=EXCLUDED.kind, created_at=now()
-       RETURNING *`, [fromAccountId, toAccountId, kind]);
+      `INSERT INTO swipes (from_account_id, to_account_id, kind, message) VALUES ($1,$2,$3,$4)
+       ON CONFLICT (from_account_id, to_account_id) DO UPDATE SET kind=EXCLUDED.kind,
+         message=EXCLUDED.message, created_at=now()
+       RETURNING *`, [fromAccountId, toAccountId, kind, message]);
     return toSwipe(r!);
   }
   async getSwipe(fromAccountId: number, toAccountId: number) {
@@ -688,9 +721,11 @@ class PgStore implements Store {
     const r = await this.one(
       `UPDATE settings SET premium_price=$2, stripe_link_premium=$3, clabe=$4, whatsapp=$5,
          sale_mode=$6, creator_pin_hash=$7, vapid_public_key=$8, vapid_private_key=$9,
+         boost_price=$10, stripe_link_boost=$11,
          updated_at=now() WHERE id=$1 RETURNING *`,
       [current.id, next.premiumPrice, next.stripeLinkPremium, next.clabe, next.whatsapp,
-       next.saleMode, next.creatorPinHash, next.vapidPublicKey, next.vapidPrivateKey]);
+       next.saleMode, next.creatorPinHash, next.vapidPublicKey, next.vapidPrivateKey,
+       next.boostPrice, next.stripeLinkBoost]);
     return toSettings(r!);
   }
   async getBankNotice(messageId: string) {

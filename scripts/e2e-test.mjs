@@ -221,6 +221,79 @@ check("marcar fundador", grant.data.ok === true);
 const meC = await call("/api/me", { token: c.token });
 check("Carla Premium gratis de por vida", meC.data.account.freeForever === true && meC.data.account.premium === true);
 
+
+console.log("Funciones tipo Tinder: likes borrosos, pasaporte, incógnito, Boost, frase");
+check("precio Boost $29 en estado", state.data.boostPrice === 29, `vino ${state.data.boostPrice}`);
+check("pasaporte trae Playa del Carmen y Tulum",
+  state.data.passportZones?.some((z) => z.key === "playa-del-carmen") &&
+  state.data.passportZones?.some((z) => z.key === "tulum"));
+const d = await register(`dora.${stamp}@prueba.mx`);
+const e = await register(`emi.${stamp}@prueba.mx`);
+const f = await register(`fede.${stamp}@prueba.mx`);
+const g = await register(`gabi.${stamp}@prueba.mx`);
+await call("/api/profile", { method: "POST", token: d.token, body: { name: "Dora", age: 29, gender: "mujer", seeking: "hombres", zone: "centro", intention: "salir", bio: "", interests: [], photo: null } });
+await call("/api/profile", { method: "POST", token: e.token, body: { name: "Emi", age: 30, gender: "hombre", seeking: "mujeres", zone: "tulum", intention: "salir", bio: "", interests: [], photo: null } });
+await call("/api/profile", { method: "POST", token: f.token, body: { name: "Fede", age: 32, gender: "hombre", seeking: "mujeres", zone: "centro", intention: "salir", bio: "", interests: [], photo: null } });
+await call("/api/profile", { method: "POST", token: g.token, body: { name: "Gabi", age: 27, gender: "mujer", seeking: "hombres", zone: "zona-hotelera", intention: "salir", bio: "", interests: [], photo: null } });
+await call("/api/swipe", { method: "POST", token: e.token, body: { toAccountId: d.account.id, kind: "like" } });
+const likesDoraFree = await call("/api/likes", { token: d.token });
+check("gratis: conteo y borrosos sin identidad",
+  likesDoraFree.data.count === 1 && likesDoraFree.data.blurred?.length === 1 &&
+  likesDoraFree.data.profiles.length === 0 &&
+  !JSON.stringify(likesDoraFree.data).includes("Emi"));
+const passportFree = await call("/api/profile/explore-zone", { method: "POST", token: d.token, body: { zone: "tulum" } });
+check("pasaporte es Premium", passportFree.status === 403);
+const incognitoFree = await call("/api/profile/incognito", { method: "POST", token: d.token, body: { enabled: true } });
+check("incógnito es Premium", incognitoFree.status === 403);
+const phraseFree = await call("/api/swipe", { method: "POST", token: d.token, body: { toAccountId: f.account.id, kind: "superlike", message: "Hola" } });
+check("frase con Super Like es Premium", phraseFree.status === 403);
+await call("/api/creator/grant-founder", { method: "POST", body: { pin, email: `dora.${stamp}@prueba.mx` } });
+await call("/api/creator/grant-founder", { method: "POST", body: { pin, email: `fede.${stamp}@prueba.mx` } });
+const likesDoraPremium = await call("/api/likes", { token: d.token });
+check("Premium ve quién le dio like", likesDoraPremium.data.profiles.some((p) => p.name === "Emi"));
+const passportOk = await call("/api/profile/explore-zone", { method: "POST", token: d.token, body: { zone: "tulum" } });
+check("pasaporte a Tulum guardado", passportOk.data.ok === true && passportOk.data.exploreZone === "tulum");
+const deckTulum = await call("/api/discover", { token: d.token });
+check("en Tulum solo ve gente de Tulum",
+  deckTulum.data.profiles.length >= 1 && deckTulum.data.profiles.every((p) => p.zone === "tulum"));
+await call("/api/profile/explore-zone", { method: "POST", token: d.token, body: { zone: null } });
+const incognitoOn = await call("/api/profile/incognito", { method: "POST", token: f.token, body: { enabled: true } });
+check("incógnito se activa con Premium", incognitoOn.data.incognito === true);
+const deckGabi1 = await call("/api/discover", { token: g.token });
+check("incógnito no aparece a quien no eligió", !deckGabi1.data.profiles.some((p) => p.name === "Fede"));
+await call("/api/swipe", { method: "POST", token: f.token, body: { toAccountId: g.account.id, kind: "like" } });
+const deckGabi2 = await call("/api/discover", { token: g.token });
+check("incógnito sí aparece a quien dio like", deckGabi2.data.profiles.some((p) => p.name === "Fede"));
+const boostFree = await call("/api/boost", { method: "POST", token: d.token, body: {} });
+check("Boost gratis mensual Premium activo", boostFree.data.active === true && boostFree.data.free === true);
+const boostAgain = await call("/api/boost", { method: "POST", token: d.token, body: {} });
+check("Boost ya activo no se cobra otra vez", boostAgain.data.active === true);
+const boostStripeNoLink = await call("/api/boost", { method: "POST", token: e.token, body: { method: "stripe" } });
+check("Boost tarjeta sin enlace avisa usar transferencia", boostStripeNoLink.status === 503);
+const boostCheckout = await call("/api/boost", { method: "POST", token: e.token, body: { method: "spei" } });
+check("checkout Boost SPEI $29 concepto citas",
+  boostCheckout.data.amount === 29 && boostCheckout.data.concept === "citas" && Boolean(boostCheckout.data.folio));
+const statsBoost = await call("/api/creator/stats", { method: "POST", body: { pin } });
+const pendingBoost = statsBoost.data.pendingPayments.find((p) => p.folio === boostCheckout.data.folio);
+check("Boost pendiente visible en panel como boost", pendingBoost?.kind === "boost");
+await call("/api/creator/decide-payment", { method: "POST", body: { pin, paymentId: pendingBoost.id, approve: true } });
+const meEmi = await call("/api/me", { token: e.token });
+check("Boost pagado activo y no da Premium",
+  Boolean(meEmi.data.boostUntil) && meEmi.data.account.premium === false);
+const deckGabi3 = await call("/api/discover", { token: g.token });
+check("destacado sale primero en la cola", deckGabi3.data.profiles[0]?.name === "Emi" && deckGabi3.data.profiles[0]?.boosted === true);
+const superPhrase = await call("/api/swipe", { method: "POST", token: d.token, body: { toAccountId: f.account.id, kind: "superlike", message: "Me encanta tu perfil" } });
+check("Super Like con frase Premium pasa", superPhrase.data.ok === true);
+const deckFede = await call("/api/discover", { token: f.token });
+check("la frase se ve en la cola", deckFede.data.profiles.find((p) => p.name === "Dora")?.superlikeMessage === "Me encanta tu perfil");
+const likesFede = await call("/api/likes", { token: f.token });
+check("la frase se ve en quién te dio like",
+  likesFede.data.profiles.find((p) => p.name === "Dora")?.superlikeMessage === "Me encanta tu perfil");
+const undoDora = await call("/api/swipe/undo", { method: "POST", token: d.token, body: {} });
+check("retroceder deshace el Super Like", undoDora.data.ok === true && undoDora.data.profile?.name === "Fede");
+const likesFede2 = await call("/api/likes", { token: f.token });
+check("tras retroceder ya no está el like", !likesFede2.data.profiles.some((p) => p.name === "Dora"));
+
 console.log("Reportar y bloquear");
 const report = await call("/api/report", {
   method: "POST", token: c.token,
