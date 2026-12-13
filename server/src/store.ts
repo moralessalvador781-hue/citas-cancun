@@ -196,6 +196,10 @@ export interface Store {
   saveBankNotice(n: Omit<BankNotice, "id" | "processed" | "createdAt">): Promise<BankNotice>;
   markBankNoticeProcessed(id: number): Promise<void>;
   listUnprocessedNotices(): Promise<BankNotice[]>;
+  // Contador de visitas (orden 2026-12-13): total y por día de Cancún.
+  // La marca por visitante evita contar recargas seguidas en pocos minutos.
+  recordVisit(visitorHash: string, day: string, cooldownMinutes: number): Promise<{ counted: boolean; total: number; today: number }>;
+  visitStats(today: string, sinceDay: string): Promise<{ total: number; today: number; last7: number }>;
 }
 
 const now = () => new Date().toISOString();
@@ -225,6 +229,8 @@ class MemoryStore implements Store {
   };
   private sessions: { accountId: number; tokenHash: string; expiresAt: string }[] = [];
   private pushSubs: PushSubscription[] = [];
+  private visitsDaily = new Map<string, number>();
+  private visitMarks = new Map<string, number>();
 
   async init(): Promise<void> {
     console.warn("[store] Sin DATABASE_URL: usando MemoryStore (los datos se pierden al reiniciar).");
@@ -408,6 +414,25 @@ class MemoryStore implements Store {
   }
   async markBankNoticeProcessed(id: number) { const n = this.notices.find((x) => x.id === id); if (n) n.processed = true; }
   async listUnprocessedNotices() { return this.notices.filter((n) => !n.processed).map((n) => ({ ...n })); }
+  async recordVisit(visitorHash: string, day: string, cooldownMinutes: number) {
+    const last = this.visitMarks.get(visitorHash) ?? 0;
+    const counted = Date.now() - last >= cooldownMinutes * 60 * 1000;
+    if (counted) {
+      this.visitMarks.set(visitorHash, Date.now());
+      this.visitsDaily.set(day, (this.visitsDaily.get(day) ?? 0) + 1);
+    }
+    let total = 0;
+    for (const n of this.visitsDaily.values()) total += n;
+    return { counted, total, today: this.visitsDaily.get(day) ?? 0 };
+  }
+  async visitStats(today: string, sinceDay: string) {
+    let total = 0, last7 = 0;
+    for (const [day, n] of this.visitsDaily) {
+      total += n;
+      if (day >= sinceDay) last7 += n;
+    }
+    return { total, today: this.visitsDaily.get(today) ?? 0, last7 };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -752,6 +777,32 @@ class PgStore implements Store {
   }
   async listUnprocessedNotices() {
     return (await this.all("SELECT * FROM bank_notifications WHERE processed=false ORDER BY id")).map(toNotice);
+  }
+  async recordVisit(visitorHash: string, day: string, cooldownMinutes: number) {
+    // Marca atómica: solo cuenta si la última visita contada de este
+    // aparato fue hace más del enfriamiento (recargas seguidas no cuentan).
+    const mark = await this.one(
+      `INSERT INTO visit_marks (visitor_hash, last_counted_at) VALUES ($1, now())
+       ON CONFLICT (visitor_hash) DO UPDATE SET last_counted_at = now()
+         WHERE visit_marks.last_counted_at < now() - ($2 || ' minutes')::interval
+       RETURNING visitor_hash`,
+      [visitorHash, String(cooldownMinutes)]);
+    const counted = Boolean(mark);
+    if (counted) {
+      await this.pool.query(
+        `INSERT INTO visits_daily (day, visits) VALUES ($1, 1)
+         ON CONFLICT (day) DO UPDATE SET visits = visits_daily.visits + 1`, [day]);
+    }
+    const stats = await this.visitStats(day, day);
+    return { counted, total: stats.total, today: stats.today };
+  }
+  async visitStats(today: string, sinceDay: string) {
+    const r = await this.one(
+      `SELECT COALESCE(SUM(visits),0)::int AS total,
+              COALESCE(SUM(visits) FILTER (WHERE day = $1),0)::int AS today,
+              COALESCE(SUM(visits) FILTER (WHERE day >= $2),0)::int AS last7
+       FROM visits_daily`, [today, sinceDay]);
+    return { total: Number(r?.total ?? 0), today: Number(r?.today ?? 0), last7: Number(r?.last7 ?? 0) };
   }
 }
 

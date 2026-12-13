@@ -370,5 +370,24 @@ check("fundador suspende reportado", decideRep.data.ok === true);
 const meB = await call("/api/me", { token: b.token });
 check("suspendido no puede entrar", meB.status === 403);
 
+console.log("Contador de visitas");
+const visitId = `visitante-${stamp}-prueba`;
+const visit1 = await call("/api/visit", { method: "POST", body: { visitorId: visitId } });
+check("primera visita cuenta", visit1.data.ok === true && visit1.data.counted === true && visit1.data.visits >= 1);
+const visit2 = await call("/api/visit", { method: "POST", body: { visitorId: visitId } });
+check("recarga seguida del mismo aparato no cuenta", visit2.data.counted === false && visit2.data.visits === visit1.data.visits);
+const visit3 = await call("/api/visit", { method: "POST", body: { visitorId: `${visitId}-otro` } });
+check("otro aparato sí cuenta", visit3.data.counted === true && visit3.data.visits === visit1.data.visits + 1);
+const stateVisits = await call("/api/state");
+check("portada trae el total de visitas", stateVisits.data.visits === visit3.data.visits);
+const visitBad = await call("/api/visit", { method: "POST", body: {} });
+check("sin identificador no cuenta", visitBad.status === 400);
+const statsVisits = await call("/api/creator/stats", { method: "POST", body: { pin } });
+check("panel del fundador: visitas total/hoy/7 días y registrados",
+  statsVisits.data.visitsTotal === visit3.data.visits &&
+  statsVisits.data.visitsToday === visit3.data.visits &&
+  statsVisits.data.visitsLast7 === visit3.data.visits &&
+  statsVisits.data.accounts >= 1);
+
 console.log(`\nResultado: ${passed} pasaron, ${failed} fallaron`);
 process.exit(failed ? 1 : 0);

@@ -93,6 +93,7 @@ export type PublicState = {
   stripeLinkPremium: string | null;
   hasPin: boolean;
   users: number;
+  visits?: number; // contador de visitas (prueba social en la portada)
 };
 export type Account = {
   id: number;
@@ -166,8 +167,30 @@ export type SwipeAllowance = {
 const post = <T>(path: string, body: unknown) =>
   call<T>(path, { method: "POST", body: JSON.stringify(body) });
 
+// Contador de visitas: identificador del aparato guardado en el teléfono;
+// no se manda ningún dato personal y no pide permisos.
+const VISITOR_KEY = "citas-cancun-visitor";
+const VISIT_AT_KEY = "citas-cancun-visit-at";
+export function shouldCountVisit(): boolean {
+  const last = Number(lsGet(VISIT_AT_KEY) || 0);
+  return Date.now() - last >= 30 * 60 * 1000;
+}
+export function visitorId(): string {
+  let id = savedValue(VISITOR_KEY, "citas_visitor");
+  if (!id) {
+    id = (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`);
+    saveValue(VISITOR_KEY, "citas_visitor", id);
+  }
+  return id;
+}
+export function markVisitCounted(): void {
+  lsSet(VISIT_AT_KEY, String(Date.now()));
+}
+
 export const api = {
   state: () => call<PublicState>("/api/state"),
+  recordVisit: (id: string) =>
+    post<{ ok: boolean; counted: boolean; visits: number; visitsToday: number }>("/api/visit", { visitorId: id }),
   requestCode: (email: string) =>
     post<{ ok: boolean; sent: boolean; message: string; devCode?: string }>("/api/auth/request-code", { email }),
   verifyCode: (email: string, code: string) =>

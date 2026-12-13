@@ -33,6 +33,7 @@ export const DEFAULT_BOOST_PRICE = 29; // MXN por Boost suelto (30 min destacado
 const BOOST_MINUTES = 30;
 const SUPERLIKE_MESSAGE_MAX = 140;
 const MAX_PHOTO_CHARS = 2_000_000; // data URI ~1.5 MB
+const VISIT_COOLDOWN_MINUTES = 30; // recargas seguidas del mismo aparato no cuentan
 
 // Lugares de la app (orden de Salvador 2026-12-13): Cancún, Playa del
 // Carmen y Tulum, cada uno con sus zonas. Coordenadas aproximadas del
@@ -466,7 +467,24 @@ app.get(
       stripeLinkPremium: settings.saleMode ? settings.stripeLinkPremium : null,
       hasPin: Boolean(settings.creatorPinHash),
       users: await store.countProfiles(),
+      visits: (await store.visitStats(dayKey(new Date()), dayKey(new Date()))).total,
     });
+  }),
+);
+
+// --- Contador de visitas (orden de Salvador 2026-12-13) ---
+// Cada visita cuenta una vez por aparato cada 30 minutos: el cliente
+// manda su identificador guardado y el servidor guarda solo su hash.
+app.post(
+  "/api/visit",
+  wrap(async (req, res) => {
+    const visitorId = (req.body as { visitorId?: unknown })?.visitorId;
+    if (typeof visitorId !== "string" || visitorId.length < 8 || visitorId.length > 128) {
+      return bad(res, 400, "Falta el identificador de visita.");
+    }
+    const result = await store.recordVisit(
+      hashToken(visitorId), dayKey(new Date()), VISIT_COOLDOWN_MINUTES);
+    res.json({ ok: true, counted: result.counted, visits: result.total, visitsToday: result.today });
   }),
 );
 
@@ -1236,8 +1254,14 @@ app.post(
         toBanned: toAccount?.banned ?? false,
       });
     }
+    const todayKey = dayKey(new Date());
+    const weekAgoKey = dayKey(new Date(Date.now() - 6 * 24 * 3600 * 1000));
+    const visits = await store.visitStats(todayKey, weekAgoKey);
     res.json({
       ok: true,
+      visitsTotal: visits.total,
+      visitsToday: visits.today,
+      visitsLast7: visits.last7,
       accounts: await store.countAccounts(),
       profiles: await store.countProfiles(),
       paymentsTotal: await store.countPayments(),

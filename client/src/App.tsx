@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, ApiError, getAdultConfirmed, getEmail, getPin, getToken,
-  setAdultConfirmed, setEmail as saveEmail, setPin, setToken,
+  markVisitCounted, setAdultConfirmed, setEmail as saveEmail, setPin, setToken,
+  shouldCountVisit, visitorId,
   type Account, type ChatMessage, type MatchView, type Profile, type PublicState,
 } from "./api";
 
@@ -311,6 +312,18 @@ export default function App() {
 
   useEffect(() => { void boot(); }, [boot]);
 
+  // Contador de visitas: una vez por aparato cada 30 minutos, en segundo
+  // plano para no frenar la carga ni pedir permisos.
+  useEffect(() => {
+    if (!shouldCountVisit()) return;
+    api.recordVisit(visitorId())
+      .then((res) => {
+        markVisitCounted();
+        setState((prev) => (prev ? { ...prev, visits: res.visits } : prev));
+      })
+      .catch(() => undefined);
+  }, []);
+
   // Aviso en vivo dentro de la app: sondeo de mensajes sin leer,
   // insignia en Chats y aviso emergente si estás en otra pestaña.
   useEffect(() => {
@@ -507,6 +520,9 @@ function Login({
             : "Sé de las primeras personas en crear tu perfil."}{" "}
           Solo mayores de 18 años.
         </p>
+        {(state.visits ?? 0) > 0 && (
+          <p className="muted">👀 {state.visits!.toLocaleString("es-MX")} {state.visits === 1 ? "visita" : "visitas"} a la app.</p>
+        )}
         {step === "email" ? (
           <>
             <label>
@@ -1650,7 +1666,8 @@ function CreatorPanel({ state }: { state: PublicState }) {
       </div>
       {stats && (
         <ul className="stats">
-          <li>Cuentas: {String(stats.accounts)} · Perfiles: {String(stats.profiles)}</li>
+          <li>👀 Visitas: {String(stats.visitsTotal ?? 0)} en total · {String(stats.visitsToday ?? 0)} hoy · {String(stats.visitsLast7 ?? 0)} últimos 7 días</li>
+          <li>Registrados: {String(stats.accounts)} cuentas · {String(stats.profiles)} perfiles</li>
           <li>Pagos: {String(stats.paymentsConfirmed)} confirmados · {String(stats.paymentsPending)} pendientes</li>
           <li>Reportes pendientes: {String(stats.reportsPending)}</li>
           <li>Correo (Brevo): {stats.mailConfigured ? "configurado" : "sin configurar"}</li>
