@@ -41,6 +41,8 @@ export const profiles = pgTable("profiles", {
   bio: text("bio").default("").notNull(),
   interests: text("interests").default("[]").notNull(), // JSON: lista de textos
   photo: text("photo"), // data URI jpeg/png/webp (máx. ~1.5 MB) o null = avatar
+  photoAdult: boolean("photo_adult").default(false).notNull(), // foto marcada contenido de adultos
+  showAdultContent: boolean("show_adult_content").default(false).notNull(), // ajuste: ver contenido de adultos
   hidden: boolean("hidden").default(false).notNull(), // pausar perfil
   incognito: boolean("incognito").default(false).notNull(), // Premium: solo me ve quien ya me gustó
   exploreZone: text("explore_zone"), // Premium: pasaporte por zonas (null = mi zona/GPS)
@@ -82,6 +84,8 @@ export const messages = pgTable("messages", {
   matchId: integer("match_id").references(() => matches.id).notNull(),
   fromAccountId: integer("from_account_id").references(() => accounts.id).notNull(),
   body: text("body").notNull(),
+  photo: text("photo"), // foto en el chat (data URI) o null
+  photoAdult: boolean("photo_adult").default(false).notNull(),
   readAt: timestamp("read_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

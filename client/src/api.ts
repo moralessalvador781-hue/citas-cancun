@@ -113,6 +113,9 @@ export type Profile = {
   bio: string;
   interests: string[];
   photo: string | null;
+  photoAdult?: boolean; // foto marcada contenido de adultos
+  photoCovered?: boolean; // tapada: sin match o sin ajuste activado
+  showAdultContent?: boolean; // solo en mi perfil
   distanceKm: number | null;
   seeking?: string;
   hidden?: boolean;
@@ -131,7 +134,10 @@ export type MatchView = {
   lastMessage: { body: string; fromMe: boolean; createdAt: string } | null;
   unread: number;
 };
-export type ChatMessage = { id: number; body: string; fromMe: boolean; createdAt: string };
+export type ChatMessage = {
+  id: number; body: string; fromMe: boolean; createdAt: string;
+  photo?: string | null; photoAdult?: boolean; photoCovered?: boolean;
+};
 
 async function call<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -212,8 +218,13 @@ export const api = {
   matches: () => call<{ ok: boolean; matches: MatchView[] }>("/api/matches"),
   messages: (matchId: number) =>
     call<{ ok: boolean; messages: ChatMessage[] }>(`/api/matches/${matchId}/messages`),
-  sendMessage: (matchId: number, body: string) =>
-    post<{ ok: boolean; message: ChatMessage }>(`/api/matches/${matchId}/messages`, { body }),
+  sendMessage: (matchId: number, body: string, photo?: string | null, photoAdult?: boolean) =>
+    post<{ ok: boolean; message: ChatMessage }>(
+      `/api/matches/${matchId}/messages`,
+      { body, ...(photo ? { photo, photoAdult: Boolean(photoAdult) } : {}) },
+    ),
+  setAdultContent: (enabled: boolean) =>
+    post<{ ok: boolean; showAdultContent: boolean }>("/api/profile/adult-content", { enabled }),
   unmatch: (matchId: number) => post<{ ok: boolean }>(`/api/matches/${matchId}/unmatch`, {}),
   report: (toAccountId: number, reason: string, detail: string) =>
     post<{ ok: boolean; message: string }>("/api/report", { toAccountId, reason, detail, block: true }),

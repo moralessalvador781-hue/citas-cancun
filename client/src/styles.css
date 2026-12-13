@@ -249,3 +249,9 @@ a { color: #be185d; font-weight: 700; }
 .blurred-face { font-size: 3rem; filter: blur(7px); opacity: 0.75; }
 .blurred-star { position: absolute; top: 6px; left: 8px; font-size: 1rem; }
 .blurred-lock { position: absolute; bottom: 6px; right: 8px; font-size: 1rem; }
+
+/* Contenido de adultos tapado (18+, solo con match y ajuste activado) */
+.adult-covered { flex-direction: column; gap: 0.4rem; text-align: center; padding: 1rem; }
+.adult-covered-text { font-size: 0.9rem; font-weight: 600; margin: 0.2rem 0; }
+.chat-photo { max-width: 100%; border-radius: 12px; display: block; }
+.bubble-body { margin: 0.25rem 0 0; }

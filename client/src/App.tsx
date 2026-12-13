@@ -22,6 +22,8 @@ const REPORT_REASONS = [
   "Acoso o mensajes ofensivos",
   "Pide dinero o estafa",
   "Contenido sexual no deseado",
+  "Contenido sin consentimiento",
+  "Contenido ilegal",
   "Otro",
 ];
 const ICEBREAKERS = [
@@ -31,6 +33,14 @@ const ICEBREAKERS = [
 ];
 
 function Avatar({ profile, big }: { profile: Profile; big?: boolean }) {
+  if (profile.photoCovered) {
+    return (
+      <div className={big ? "card-photo avatar-fallback adult-covered" : "avatar avatar-fallback adult-covered"} aria-label="Contenido de adultos">
+        <span>🔞</span>
+        {big && <p className="adult-covered-text">Contenido de adultos. Se destapa con match si activas «ver contenido de adultos» en tu perfil.</p>}
+      </div>
+    );
+  }
   if (profile.photo) {
     return <img className={big ? "card-photo" : "avatar"} src={profile.photo} alt={profile.name} />;
   }
@@ -545,6 +555,11 @@ function Login({
         <p className="muted small">
           Premium ${state.premiumPrice} MXN/mes: desliza sin límite (gratis 15 al día), ve quién te dio like y deshace.
         </p>
+        <p className="muted small">
+          Reglas: solo mayores de 18 años. Entre adultos no hay censura; el contenido
+          de adultos va marcado y tapado. Prohibido contenido de menores, sin
+          consentimiento o ilegal: se bloquea y la cuenta se suspende.
+        </p>
         <InstallButton />
       </div>
     </div>
@@ -585,6 +600,7 @@ function ProfileForm({
   const [bio, setBio] = useState(initial?.bio ?? "");
   const [interests, setInterests] = useState<string[]>(initial?.interests ?? []);
   const [photo, setPhoto] = useState<string | null>(initial?.photo ?? null);
+  const [photoAdult, setPhotoAdult] = useState(initial?.photoAdult ?? false);
   const [hidden, setHidden] = useState(initial?.hidden ?? false);
   const [hasGps, setHasGps] = useState(initial?.hasGps ?? false);
   const [gps, setGps] = useState<{ lat: number; lng: number } | null | undefined>(undefined);
@@ -643,7 +659,7 @@ function ProfileForm({
     try {
       const res = await api.saveProfile({
         name: name.trim(), age: Number(age), gender, seeking, zone,
-        intention, bio: bio.trim(), interests, photo, hidden,
+        intention, bio: bio.trim(), interests, photo, photoAdult, hidden,
         // Solo se manda si tocó el GPS; si no, el servidor conserva el guardado.
         ...(gps === undefined ? {} : gps === null ? { lat: null, lng: null } : { lat: gps.lat, lng: gps.lng }),
       });
@@ -671,8 +687,14 @@ function ProfileForm({
               Subir mi foto
               <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onPhotoFile(e.target.files?.[0])} />
             </label>
-            {photo && <button className="ghost" onClick={() => setPhoto(null)}>Quitar foto</button>}
+            {photo && <button className="ghost" onClick={() => { setPhoto(null); setPhotoAdult(false); }}>Quitar foto</button>}
             <p className="muted small">Sin foto se muestra tu inicial. Una foto real consigue más matches.</p>
+            {photo && (
+              <label className="check">
+                <input type="checkbox" checked={photoAdult} onChange={(e) => setPhotoAdult(e.target.checked)} />
+                🔞 Mi foto es contenido de adultos (va tapada; solo la destapa tu match si activó verlo)
+              </label>
+            )}
           </div>
         </div>
         <label>Nombre
@@ -1293,6 +1315,11 @@ function Chat({ match, onBack }: { match: MatchView; onBack: () => void }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [photoAdult, setPhotoAdult] = useState(false);
+  // Aviso la primera vez que se destapa una foto de adultos en este chat.
+  const [adultWarned, setAdultWarned] = useState(
+    () => localStorage.getItem(`citas-adult-warned-${match.id}`) === "1",
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(() => {
@@ -1320,6 +1347,29 @@ function Chat({ match, onBack }: { match: MatchView; onBack: () => void }) {
     }
   }
 
+  function onChatPhoto(file: File | undefined) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = async () => {
+        const scale = Math.min(1, 900 / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        try {
+          const res = await api.sendMessage(match.id, "", canvas.toDataURL("image/jpeg", 0.82), photoAdult);
+          setMessages((list) => [...list, res.message]);
+        } catch (e) {
+          setError((e as Error).message);
+        }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
   return (
     <section className="chat">
       <div className="row-between">
@@ -1341,12 +1391,37 @@ function Chat({ match, onBack }: { match: MatchView; onBack: () => void }) {
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} className={m.fromMe ? "bubble mine" : "bubble theirs"}>{m.body}</div>
+          <div key={m.id} className={m.fromMe ? "bubble mine" : "bubble theirs"}>
+            {m.photoCovered ? (
+              <p className="adult-covered-text">🔞 Foto de contenido de adultos tapada. Activa «ver contenido de adultos» en tu perfil para destaparla.</p>
+            ) : m.photo && m.photoAdult && !m.fromMe && !adultWarned ? (
+              <button
+                className="ghost small-btn"
+                onClick={() => {
+                  localStorage.setItem(`citas-adult-warned-${match.id}`, "1");
+                  setAdultWarned(true);
+                }}
+              >
+                🔞 Contenido de adultos. Toca para ver
+              </button>
+            ) : m.photo ? (
+              <img className="chat-photo" src={m.photo} alt="Foto del chat" />
+            ) : null}
+            {m.body && <p className="bubble-body">{m.body}</p>}
+          </div>
         ))}
         <div ref={bottomRef} />
       </div>
       {error && <p className="error">{error}</p>}
+      <label className="check">
+        <input type="checkbox" checked={photoAdult} onChange={(e) => setPhotoAdult(e.target.checked)} />
+        🔞 La foto que mande es contenido de adultos
+      </label>
       <div className="chat-input">
+        <label className="file-button" aria-label="Mandar foto">
+          📷
+          <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onChatPhoto(e.target.files?.[0])} />
+        </label>
         <input
           value={text}
           maxLength={1000}
@@ -1456,6 +1531,31 @@ function MyProfile({
             }}
           />
           Solo me ve quien yo elija{account.premium ? "" : " 🔒"}
+        </label>
+      </div>
+
+      <div className="premium-box">
+        <h3>🔞 Contenido de adultos</h3>
+        <p className="muted small">
+          Entre adultos no hay censura. Las fotos marcadas de adultos van tapadas y
+          solo se destapan con match si activas esto. Prohibido contenido de menores,
+          sin consentimiento o ilegal: se bloquea y la cuenta se suspende.
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={Boolean(profile.showAdultContent)}
+            onChange={async (e) => {
+              const enabled = e.target.checked;
+              try {
+                const res = await api.setAdultContent(enabled);
+                onProfile({ ...profile, showAdultContent: res.showAdultContent });
+              } catch {
+                onProfile({ ...profile });
+              }
+            }}
+          />
+          Ver contenido de adultos
         </label>
       </div>
 

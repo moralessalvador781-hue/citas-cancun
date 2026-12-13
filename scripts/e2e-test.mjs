@@ -312,6 +312,48 @@ check("retroceder deshace el Super Like", undoDora.data.ok === true && undoDora.
 const likesFede2 = await call("/api/likes", { token: f.token });
 check("tras retroceder ya no está el like", !likesFede2.data.profiles.some((p) => p.name === "Dora"));
 
+
+console.log("Contenido de adultos entre 18+: sin censura, tapado sin match/ajuste");
+const ivan = await register(`ivan.${stamp}@prueba.mx`);
+const julia = await register(`julia.${stamp}@prueba.mx`);
+const fotoAdulto = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==";
+const profIvan = await call("/api/profile", { method: "POST", token: ivan.token, body: { name: "Ivan", age: 34, gender: "hombre", seeking: "mujeres", zone: "centro", intention: "salir", bio: "sin censura entre adultos", interests: [], photo: fotoAdulto, photoAdult: true } });
+check("foto de adultos de perfil se guarda marcada", profIvan.data.ok === true && profIvan.data.profile.photoAdult === true && profIvan.data.profile.photo === fotoAdulto);
+await call("/api/profile", { method: "POST", token: julia.token, body: { name: "Julia", age: 30, gender: "mujer", seeking: "hombres", zone: "centro", intention: "salir", bio: "", interests: [], photo: null } });
+const deckJulia = await call("/api/discover", { token: julia.token });
+const ivanCard = deckJulia.data.profiles.find((p) => p.name === "Ivan");
+check("sin match la foto de adultos va tapada y no viaja",
+  ivanCard?.photoCovered === true && ivanCard?.photo === null &&
+  !JSON.stringify(deckJulia.data).includes(fotoAdulto.slice(30, 80)));
+await call("/api/swipe", { method: "POST", token: julia.token, body: { toAccountId: ivan.account.id, kind: "like" } });
+const matchAdult = await call("/api/swipe", { method: "POST", token: ivan.token, body: { toAccountId: julia.account.id, kind: "like" } });
+check("match con foto de adultos creada", Boolean(matchAdult.data.match?.id));
+const matchesJulia = await call("/api/matches", { token: julia.token });
+const ivanMatch = matchesJulia.data.matches.find((m) => m.profile.name === "Ivan");
+check("con match pero sin ajuste sigue tapada", ivanMatch?.profile.photoCovered === true && ivanMatch?.profile.photo === null);
+const fotoChat = await call(`/api/matches/${matchAdult.data.match.id}/messages`, { method: "POST", token: ivan.token, body: { body: "", photo: fotoAdulto, photoAdult: true } });
+check("foto de adultos en chat entre match pasa", fotoChat.status === 201 && fotoChat.data.message.photoAdult === true);
+const chatJulia1 = await call(`/api/matches/${matchAdult.data.match.id}/messages`, { token: julia.token });
+const fotoRecibida1 = chatJulia1.data.messages.find((m) => m.photoAdult);
+check("foto de chat tapada sin ajuste y no viaja",
+  fotoRecibida1?.photoCovered === true && fotoRecibida1?.photo === null);
+const ajuste = await call("/api/profile/adult-content", { method: "POST", token: julia.token, body: { enabled: true } });
+check("ajuste ver contenido de adultos se activa", ajuste.data.showAdultContent === true);
+const matchesJulia2 = await call("/api/matches", { token: julia.token });
+check("con match y ajuste la foto de perfil se destapa",
+  matchesJulia2.data.matches.find((m) => m.profile.name === "Ivan")?.profile.photo === fotoAdulto);
+const chatJulia2 = await call(`/api/matches/${matchAdult.data.match.id}/messages`, { token: julia.token });
+check("con ajuste la foto de chat se destapa",
+  chatJulia2.data.messages.find((m) => m.photoAdult)?.photo === fotoAdulto);
+const textoAdulto = await call(`/api/matches/${matchAdult.data.match.id}/messages`, { method: "POST", token: julia.token, body: { body: "hablamos de sexo entre adultos sin filtro" } });
+check("texto de adultos entre match sin filtro de palabras", textoAdulto.status === 201);
+const reporteIlegal = await call("/api/report", { method: "POST", token: julia.token, body: { toAccountId: ivan.account.id, reason: "Contenido ilegal", detail: "prueba", block: true } });
+check("lo ilegal se puede reportar y bloquea", reporteIlegal.data.ok === true);
+const matchesJulia3 = await call("/api/matches", { token: julia.token });
+check("tras reportar/bloquear el match desaparece",
+  !matchesJulia3.data.matches.some((m) => m.profile.name === "Ivan"));
+
+
 console.log("Reportar y bloquear");
 const report = await call("/api/report", {
   method: "POST", token: c.token,
@@ -322,7 +364,7 @@ const deckC = await call("/api/discover", { token: c.token });
 check("bloqueado no aparece", !deckC.data.profiles.some((p) => p.name === "Beto"));
 const stats2 = await call("/api/creator/stats", { method: "POST", body: { pin } });
 check("reporte visible en el panel", stats2.data.reportsPending >= 1);
-const rep = stats2.data.reports[0];
+const rep = stats2.data.reports.find((r) => r.toName === "Beto") ?? stats2.data.reports[0];
 const decideRep = await call("/api/creator/decide-report", { method: "POST", body: { pin, reportId: rep.id, ban: true } });
 check("fundador suspende reportado", decideRep.data.ok === true);
 const meB = await call("/api/me", { token: b.token });

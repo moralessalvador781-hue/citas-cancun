@@ -31,6 +31,8 @@ export type Profile = {
   bio: string;
   interests: string[];
   photo: string | null;
+  photoAdult: boolean; // foto marcada contenido de adultos
+  showAdultContent: boolean; // ajuste: ver contenido de adultos
   hidden: boolean;
   incognito: boolean; // Premium: solo me ve quien ya me dio like
   exploreZone: string | null; // Premium: pasaporte por zonas
@@ -61,6 +63,8 @@ export type Message = {
   matchId: number;
   fromAccountId: number;
   body: string;
+  photo: string | null; // foto en el chat o null
+  photoAdult: boolean;
   readAt: string | null;
   createdAt: string;
 };
@@ -152,7 +156,7 @@ export interface Store {
   // Perfiles
   getProfile(accountId: number): Promise<Profile | null>;
   saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt" | "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">): Promise<Profile>;
-  patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">>): Promise<Profile | null>;
+  patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt" | "showAdultContent">>): Promise<Profile | null>;
   listProfiles(): Promise<Profile[]>;
   countProfiles(): Promise<number>;
   // Swipes
@@ -168,7 +172,7 @@ export interface Store {
   getMatchBetween(a: number, b: number): Promise<Match | null>;
   listMatches(accountId: number): Promise<Match[]>;
   deleteMatch(id: number): Promise<boolean>;
-  addMessage(matchId: number, fromAccountId: number, body: string): Promise<Message>;
+  addMessage(matchId: number, fromAccountId: number, body: string, photo?: string | null, photoAdult?: boolean): Promise<Message>;
   listMessages(matchId: number): Promise<Message[]>;
   markMessagesRead(matchId: number, readerAccountId: number): Promise<void>;
   // Bloqueos y reportes
@@ -291,11 +295,11 @@ class MemoryStore implements Store {
   async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt" | "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">) {
     const existing = this.profiles.find((x) => x.accountId === accountId);
     if (existing) { Object.assign(existing, p, { updatedAt: now() }); return { ...existing }; }
-    const created: Profile = { id: this.seq++, accountId, ...p, incognito: false, exploreZone: null, boostUntil: null, boostFreeUsedAt: null, createdAt: now(), updatedAt: now() };
+    const created: Profile = { id: this.seq++, accountId, ...p, incognito: false, exploreZone: null, boostUntil: null, boostFreeUsedAt: null, showAdultContent: p.showAdultContent ?? false, createdAt: now(), updatedAt: now() };
     this.profiles.push(created);
     return { ...created };
   }
-  async patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">>) {
+  async patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt" | "showAdultContent">>) {
     const existing = this.profiles.find((x) => x.accountId === accountId);
     if (!existing) return null;
     Object.assign(existing, patch, { updatedAt: now() });
@@ -352,8 +356,8 @@ class MemoryStore implements Store {
     this.messages = this.messages.filter((m) => m.matchId !== id);
     return true;
   }
-  async addMessage(matchId: number, fromAccountId: number, body: string) {
-    const m: Message = { id: this.seq++, matchId, fromAccountId, body, readAt: null, createdAt: now() };
+  async addMessage(matchId: number, fromAccountId: number, body: string, photo: string | null = null, photoAdult = false) {
+    const m: Message = { id: this.seq++, matchId, fromAccountId, body, photo, photoAdult, readAt: null, createdAt: now() };
     this.messages.push(m);
     return { ...m };
   }
@@ -427,6 +431,8 @@ const toProfile = (r: Row): Profile => {
     lng: r.lng == null ? null : Number(r.lng),
     intention: String(r.intention), bio: String(r.bio ?? ""),
     interests, photo: r.photo == null ? null : String(r.photo),
+    photoAdult: Boolean(r.photo_adult),
+    showAdultContent: Boolean(r.show_adult_content),
     hidden: Boolean(r.hidden),
     incognito: Boolean(r.incognito),
     exploreZone: r.explore_zone == null ? null : String(r.explore_zone),
@@ -448,7 +454,9 @@ const toMatch = (r: Row): Match => ({
 });
 const toMessage = (r: Row): Message => ({
   id: Number(r.id), matchId: Number(r.match_id), fromAccountId: Number(r.from_account_id),
-  body: String(r.body), readAt: iso(r.read_at), createdAt: iso(r.created_at) ?? now(),
+  body: String(r.body), photo: r.photo == null ? null : String(r.photo),
+  photoAdult: Boolean(r.photo_adult),
+  readAt: iso(r.read_at), createdAt: iso(r.created_at) ?? now(),
 });
 const toReport = (r: Row): Report => ({
   id: Number(r.id), fromAccountId: Number(r.from_account_id),
@@ -575,25 +583,27 @@ class PgStore implements Store {
   async getProfile(accountId: number) { const r = await this.one("SELECT * FROM profiles WHERE account_id = $1", [accountId]); return r ? toProfile(r) : null; }
   async saveProfile(accountId: number, p: Omit<Profile, "id" | "accountId" | "createdAt" | "updatedAt" | "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">) {
     const r = await this.one(
-      `INSERT INTO profiles (account_id, name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, hidden)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      `INSERT INTO profiles (account_id, name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, photo_adult, show_adult_content, hidden)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        ON CONFLICT (account_id) DO UPDATE SET name=EXCLUDED.name, age=EXCLUDED.age,
          gender=EXCLUDED.gender, seeking=EXCLUDED.seeking, zone=EXCLUDED.zone,
          lat=EXCLUDED.lat, lng=EXCLUDED.lng,
          intention=EXCLUDED.intention, bio=EXCLUDED.bio, interests=EXCLUDED.interests,
-         photo=EXCLUDED.photo, hidden=EXCLUDED.hidden, updated_at=now()
+         photo=EXCLUDED.photo, photo_adult=EXCLUDED.photo_adult,
+         show_adult_content=EXCLUDED.show_adult_content,
+         hidden=EXCLUDED.hidden, updated_at=now()
        RETURNING *`,
-      [accountId, p.name, p.age, p.gender, p.seeking, p.zone, p.lat, p.lng, p.intention, p.bio, JSON.stringify(p.interests), p.photo, p.hidden]);
+      [accountId, p.name, p.age, p.gender, p.seeking, p.zone, p.lat, p.lng, p.intention, p.bio, JSON.stringify(p.interests), p.photo, p.photoAdult, p.showAdultContent, p.hidden]);
     return toProfile(r!);
   }
-  async patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt">>) {
+  async patchProfileExtras(accountId: number, patch: Partial<Pick<Profile, "incognito" | "exploreZone" | "boostUntil" | "boostFreeUsedAt" | "showAdultContent">>) {
     const current = await this.getProfile(accountId);
     if (!current) return null;
     const next = { ...current, ...patch };
     const r = await this.one(
       `UPDATE profiles SET incognito=$2, explore_zone=$3, boost_until=$4,
-         boost_free_used_at=$5, updated_at=now() WHERE account_id=$1 RETURNING *`,
-      [accountId, next.incognito, next.exploreZone, next.boostUntil, next.boostFreeUsedAt]);
+         boost_free_used_at=$5, show_adult_content=$6, updated_at=now() WHERE account_id=$1 RETURNING *`,
+      [accountId, next.incognito, next.exploreZone, next.boostUntil, next.boostFreeUsedAt, next.showAdultContent]);
     return r ? toProfile(r) : null;
   }
   async listProfiles() { return (await this.all("SELECT * FROM profiles ORDER BY id")).map(toProfile); }
@@ -645,8 +655,8 @@ class PgStore implements Store {
     const res = await this.pool.query("DELETE FROM matches WHERE id=$1", [id]);
     return (res.rowCount ?? 0) > 0;
   }
-  async addMessage(matchId: number, fromAccountId: number, body: string) {
-    const r = await this.one("INSERT INTO messages (match_id, from_account_id, body) VALUES ($1,$2,$3) RETURNING *", [matchId, fromAccountId, body]);
+  async addMessage(matchId: number, fromAccountId: number, body: string, photo: string | null = null, photoAdult = false) {
+    const r = await this.one("INSERT INTO messages (match_id, from_account_id, body, photo, photo_adult) VALUES ($1,$2,$3,$4,$5) RETURNING *", [matchId, fromAccountId, body, photo, photoAdult]);
     return toMessage(r!);
   }
   async listMessages(matchId: number) {

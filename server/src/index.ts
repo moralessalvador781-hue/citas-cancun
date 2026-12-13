@@ -396,7 +396,15 @@ async function requireAccount(req: express.Request, res: express.Response): Prom
   return account;
 }
 
-function publicProfile(p: Profile, from?: Profile | null, extra?: { superlikeMessage?: string }) {
+// Contenido de adultos entre 18+ (orden 2026-12-13): sin censura entre
+// adultos. Una foto marcada de adultos viaja tapada (photo: null) y solo
+// se destapa si hay match Y la otra persona activó «ver contenido de
+// adultos». Lo ilegal se sigue bloqueando por reporte/bloqueo/suspensión.
+function publicProfile(
+  p: Profile, from?: Profile | null,
+  extra?: { superlikeMessage?: string; adultVisible?: boolean },
+) {
+  const covered = p.photoAdult && !extra?.adultVisible;
   return {
     accountId: p.accountId,
     name: p.name,
@@ -408,7 +416,9 @@ function publicProfile(p: Profile, from?: Profile | null, extra?: { superlikeMes
     intention: p.intention,
     bio: p.bio,
     interests: p.interests,
-    photo: p.photo,
+    photo: covered ? null : p.photo,
+    photoAdult: p.photoAdult,
+    photoCovered: covered && Boolean(p.photo),
     // Solo la distancia: las coordenadas de nadie salen del servidor.
     distanceKm: from ? profileDistanceKm(from, p) : null,
     boosted: boostActive(p),
@@ -420,7 +430,8 @@ function publicProfile(p: Profile, from?: Profile | null, extra?: { superlikeMes
 function myProfileView(p: Profile | null) {
   if (!p) return null;
   return {
-    ...publicProfile(p), seeking: p.seeking, hidden: p.hidden,
+    ...publicProfile(p, null, { adultVisible: true }), seeking: p.seeking, hidden: p.hidden,
+    showAdultContent: p.showAdultContent,
     hasGps: p.lat != null && p.lng != null,
     incognito: p.incognito, exploreZone: p.exploreZone, boostUntil: p.boostUntil,
   };
@@ -555,6 +566,7 @@ app.post(
       ? b.interests.filter((x): x is string => typeof x === "string").map((x) => x.trim().slice(0, 30)).filter(Boolean).slice(0, 10)
       : [];
     const photo = typeof b.photo === "string" && b.photo.length > 0 ? b.photo : null;
+    const photoAdult = photo ? b.photoAdult === true : false;
     const hidden = b.hidden === true;
     // GPS opcional: sin lat/lng en el cuerpo se conserva el guardado;
     // lat/lng en null lo quita; con números se guarda redondeado a ~1 km.
@@ -587,7 +599,11 @@ app.post(
       if (photo.length > MAX_PHOTO_CHARS) return bad(res, 400, "La foto es muy pesada. Usa una más ligera.");
     }
     const saved = await store.saveProfile(account.id, {
-      name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, hidden,
+      name, age, gender, seeking, zone, lat, lng, intention, bio, interests, photo, photoAdult,
+      // El ajuste de ver contenido de adultos se conserva si no viene.
+      showAdultContent: typeof b.showAdultContent === "boolean"
+        ? b.showAdultContent : (existing?.showAdultContent ?? false),
+      hidden,
     });
     res.json({ ok: true, profile: myProfileView(saved) });
   }),
@@ -734,7 +750,7 @@ app.post(
       const back = await store.getSwipe(targetId, account.id);
       if (back && (back.kind === "like" || back.kind === "superlike")) {
         const created = await store.createMatch(account.id, targetId);
-        match = { id: created.id, profile: publicProfile(targetProfile, me) };
+        match = { id: created.id, profile: publicProfile(targetProfile, me, { adultVisible: me.showAdultContent }) };
       }
     }
     res.json({ ok: true, match, ...(await swipeAllowance(account)) });
@@ -815,8 +831,10 @@ app.get(
       out.push({
         id: m.id,
         createdAt: m.createdAt,
-        profile: publicProfile(profile, me),
-        lastMessage: last ? { body: last.body, fromMe: last.fromAccountId === account.id, createdAt: last.createdAt } : null,
+        profile: publicProfile(profile, me, { adultVisible: me?.showAdultContent ?? false }),
+        lastMessage: last
+          ? { body: last.photo && !last.body ? "📷 Foto" : last.body, fromMe: last.fromAccountId === account.id, createdAt: last.createdAt }
+          : null,
         unread,
       });
     }
@@ -843,12 +861,19 @@ app.get(
     const match = await requireMatch(req, res, account);
     if (!match) return;
     await store.markMessagesRead(match.id, account.id);
+    const me = await store.getProfile(account.id);
     const messages = await store.listMessages(match.id);
     res.json({
       ok: true,
-      messages: messages.map((m) => ({
-        id: m.id, body: m.body, fromMe: m.fromAccountId === account.id, createdAt: m.createdAt,
-      })),
+      messages: messages.map((m) => {
+        const fromMe = m.fromAccountId === account.id;
+        // Foto de adultos ajena: tapada si no activó ver contenido de adultos.
+        const covered = Boolean(m.photo && m.photoAdult && !fromMe && !me?.showAdultContent);
+        return {
+          id: m.id, body: m.body, fromMe, createdAt: m.createdAt,
+          photo: covered ? null : m.photo, photoAdult: m.photoAdult, photoCovered: covered,
+        };
+      }),
     });
   }),
 );
@@ -860,16 +885,28 @@ app.post(
     if (!account) return;
     const match = await requireMatch(req, res, account);
     if (!match) return;
-    const body = typeof (req.body as { body?: unknown })?.body === "string"
-      ? String((req.body as { body: string }).body).trim().slice(0, 1000)
-      : "";
-    if (!body) return bad(res, 400, "Escribe un mensaje.");
-    const saved = await store.addMessage(match.id, account.id, body);
-    res.status(201).json({ ok: true, message: { id: saved.id, body: saved.body, fromMe: true, createdAt: saved.createdAt } });
+    const b = (req.body ?? {}) as { body?: unknown; photo?: unknown; photoAdult?: unknown };
+    const body = typeof b.body === "string" ? b.body.trim().slice(0, 1000) : "";
+    const photo = typeof b.photo === "string" && b.photo.length > 0 ? b.photo : null;
+    const photoAdult = photo ? b.photoAdult === true : false;
+    if (!body && !photo) return bad(res, 400, "Escribe un mensaje o manda una foto.");
+    if (photo) {
+      if (!/^data:image\/(jpeg|png|webp);base64,/.test(photo)) return bad(res, 400, "La foto debe ser JPG, PNG o WebP.");
+      if (photo.length > MAX_PHOTO_CHARS) return bad(res, 400, "La foto es muy pesada. Usa una más ligera.");
+    }
+    const saved = await store.addMessage(match.id, account.id, body, photo, photoAdult);
+    res.status(201).json({
+      ok: true,
+      message: {
+        id: saved.id, body: saved.body, fromMe: true, createdAt: saved.createdAt,
+        photo: saved.photo, photoAdult: saved.photoAdult, photoCovered: false,
+      },
+    });
     // Aviso al otro: push con la app cerrada (sin correo por mensaje).
+    // El aviso nunca lleva la foto ni su contenido.
     const otherId = match.accountA === account.id ? match.accountB : match.accountA;
     const myProfile = await store.getProfile(account.id);
-    void pushNewMessage(otherId, myProfile?.name ?? "tu match", body, match.id);
+    void pushNewMessage(otherId, myProfile?.name ?? "tu match", body || "📷 Te envió una foto", match.id);
   }),
 );
 
@@ -972,6 +1009,21 @@ app.post(
     const enabled = (req.body as { enabled?: unknown })?.enabled === true;
     const saved = await store.patchProfileExtras(account.id, { incognito: enabled });
     res.json({ ok: true, incognito: saved?.incognito ?? enabled });
+  }),
+);
+
+// Ajuste «ver contenido de adultos» (gratis, solo 18+): destapa fotos
+// marcadas de adultos de tus matches y del chat.
+app.post(
+  "/api/profile/adult-content",
+  wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return;
+    const me = await store.getProfile(account.id);
+    if (!me) return bad(res, 400, "Primero crea tu perfil.");
+    const enabled = (req.body as { enabled?: unknown })?.enabled === true;
+    const saved = await store.patchProfileExtras(account.id, { showAdultContent: enabled });
+    res.json({ ok: true, showAdultContent: saved?.showAdultContent ?? enabled });
   }),
 );
 
